@@ -100,7 +100,7 @@ Open **Routing rules → Routing options**. **Apply rules** saves your changes; 
 
 - **Smart search** gives difficult connections more attention and tries focused repairs when only a few remain. More **Routing attempts** gives it more chances. It keeps the best checked result along the way.
 - **Rework existing routes** lets the main routing search change ordinary imported traces and vias. Fixed or protected copper and component positions stay put. It is off by default.
-- **Ramen SMD escape** prepares extra short connections from surface-mount pads to nearby vias before routing. Connections needed to reach a net's chosen main layers are tried automatically, even with this switch off.
+- **Ramen SMD escape** prepares extra short connections from surface-mount pads to nearby vias. With **Smart search** on and **Rework existing routes** off, the first half of the attempts routes without them, so vias appear only where a connection needs one; if connections are still missing, the remaining attempts use the escapes. The better checked result is kept. Connections needed to reach a net's chosen main layers are tried automatically, even with this switch off.
 - **Optimize after routing** refines the routes and tries to reduce vias.
 - **Flexible finishing** adds an optional stage after refinement for the last four missing connections. Leave it off to use the ordinary routing stages; you can still try it from the best-result controls later.
 - **Prefer alternating layer directions** encourages vertical traces on the top layer, horizontal on the next, and alternating directions through the stack. The dialog shows the preference for each layer. It's off by default, can bend where needed, and has no effect on single-layer boards.
@@ -164,6 +164,12 @@ Your overall routing options stay as you set them.
 Choose **Use imported rules**, close the dialog or press Escape to keep the new file's choices. Routing waits for you to decide. If the old choices can't be applied, the new input is kept and you can try again or use its imported rules.
 
 The latest board's net choices are remembered in this browser when local storage is available. If saving is blocked, they're available only while the page stays open. This remembers matching details, the filename and per-net choices. It doesn't save the board geometry, copper or routed result. Nothing is uploaded.
+
+## KiCad boards and copper zones
+
+KiCad's Specctra export loads directly. Its pad-to-pad clearance (`smd_smd`) is used only to check the imported pads, since routing never moves them, and part-number labels on components are ignored.
+
+KiCad writes each copper zone as an outline, not as the filled copper. When a zone outline covers pads of other nets, RamenRouter treats it as a pour your editor refills: routes may cross it, and its net is connected with tracks and vias like any other. Refill the zones after importing the session. Copper areas that don't cover other nets' pads are still treated as real copper.
 
 ## Routes ready for your PCB editor
 

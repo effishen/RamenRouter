@@ -140,12 +140,127 @@ function createRamenRouter(geometry, optimizer, fanout, yieldTask) {
       return{board:best,stats:bestStats,initialStats,log,counters:counterSnapshot(),stopped:isCancelled()};
     }finally{finish?.();}
   }
+  // True when the SMD fanout stage has at least one pad it could give a via.
+  function fanoutCanAddEscapes(board){
+    const counts=new Map(),nets=new Map(board.nets.map(net=>[net.id,net])),every=board.layers.map(layer=>layer.index);
+    for(const pad of board.pads)if(pad.net)counts.set(pad.net,(counts.get(pad.net)||0)+1);
+    return board.pads.some(pad=>{
+      const net=nets.get(pad.net),layers=new Set(pad.shapes.map(shape=>shape.layer));
+      if(!net||(counts.get(pad.net)||0)<2||layers.size!==1)return false;
+      const layer=[...layers][0],def=board.viaDefs.find(item=>item.name===net.viaName);
+      return !!def&&(net.useLayers||every).some(other=>other!==layer&&other>=def.fromLayer&&other<=def.toLayer);
+    });
+  }
+  // Prepared SMD escapes are fixed before the search starts, so every escape
+  // via occupies routing space for the whole run, used or not. Most boards
+  // finish with fewer vias, and often sooner, when the search places vias
+  // only where a route needs them. Spend the first half of the attempts that
+  // way; boards that still have gaps get the escape layouts for the rest.
+  async function routeEscapesLast(input,options,emit,isCancelled){
+    const clock=typeof yieldTask?.now==='function'?()=>yieldTask.now():()=>Date.now();
+    let deadline=clock()+(options.timeoutMinutes||30)*60000;
+    const stopped=()=>isCancelled()||(!yieldTask?.managesBudget&&clock()>=deadline);
+    let total=Math.max(1,Math.min(options.maxPasses||12,100));
+    const firstShare=Math.max(1,Math.ceil(total/2));
+    const shortNets=input.nets.some(net=>net.preferShort===true);
+    const keys=['unrouted','totalViolations','belowNominalWidthTraceCount',...(shortNets?['preferredTraceLengthMm']:[]),'viaCount','traceLengthMm'];
+    const better=(a,b)=>{if(!b)return true;if(!a)return false;for(const key of keys){if(a[key]<b[key]-EPS)return true;if(a[key]>b[key]+EPS)return false;}return false;};
+    const planned=attempts=>({attempt:attempts,refinement:options.optimize===false||!optimizer?0:2*Math.ceil(attempts/12),repair:options.deepSearch===false?0:18*Math.ceil(attempts/12)});
+    let best=null,bestStats=null,bestValidation=null,bestPhase=0,phase=1,offset=0,later=0;
+    const totals={attempt:0,refinement:0,repair:0};
+    // Present both layouts as one job: attempts and repairs continue counting.
+    const merge=(counters,final=false)=>{
+      if(!counters)return counters;
+      const out={work:counters.work?{...counters.work}:null},extra=planned(later);
+      for(const name of ['attempt','refinement','repair']){
+        const item=counters[name];if(!item)continue;
+        const base=totals[name],current=base+(item.current||0),completed=base+(item.completed||0);
+        const limit=name==='attempt'?Math.max(total,base+(item.limit||0)):base+(item.limit||0)+extra[name];
+        let status=item.status;
+        if(final)status=stopped()?'stopped':current?'done':'skipped';
+        else if(later&&(status==='done'||status==='skipped')&&limit>completed)status='pending';
+        out[name]={...item,current,completed,limit:Math.max(limit,current,completed),status};
+      }
+      return out;
+    };
+    const renumber=text=>typeof text!=='string'||!offset?text:text
+      .replace(/(attempt )(\d+)\/(\d+)/gi,(_,word,number,limit)=>word+(Number(number)+offset)+'/'+Math.max(total,Number(limit)+offset))
+      .replace(/(attempts )(\d+)–(\d+)\/(\d+)/gi,(_,word,from,to,limit)=>word+(Number(from)+offset)+'–'+(Number(to)+offset)+'/'+Math.max(total,Number(limit)+offset))
+      .replace(/^Attempt (\d+)([: ·])/,(_,number,punctuation)=>'Attempt '+(Number(number)+offset)+punctuation)
+      .replace(/\bafter (\d+) attempts\b/,(_,number)=>'after '+(Number(number)+offset)+' attempts');
+    let lastCounters=null;
+    const phaseEmit=event=>{
+      if(!event||typeof event!=='object')return emit(event);
+      const next={...event};
+      if(event.counters){next.counters=merge(event.counters);lastCounters=next.counters;}
+      if(next.pass)next.pass+=offset;
+      if(event.activity){next.activity={...event.activity};if(event.activity.pass)next.activity.pass+=offset;}
+      if(typeof next.message==='string')next.message=renumber(next.message);
+      if(event.type==='checkpoint'){
+        // Each layout keeps its own checked best. Only a result that beats the
+        // other layout, or refines the one already kept, becomes the job's best.
+        if(bestPhase!==phase&&!better(event.stats,bestStats))return;
+        best=event.board||event.model;bestStats=event.stats;bestValidation=event.validation||null;bestPhase=phase;
+        return emit(next);
+      }
+      if(next.type==='progress'&&next.stats?.drcChecked&&bestStats&&better(bestStats,next.stats)){
+        if(next.board)next.board=copy(best);next.stats=copy(bestStats);
+        if(/^\d+ connections left\.$/.test(next.message||''))next.message=bestStats.unrouted+' connections left.';
+      }
+      return emit(next);
+    };
+    const requestContinuation=typeof yieldTask?.requestContinuation==='function'?async detail=>{
+      const askedAt=clock();
+      // The layout that asks may not hold the job's best; show the kept result
+      // while the run waits for a decision.
+      await emit({type:'checkpoint',phase:'checking',pass:(detail.counters?.attempt?.current||0)+offset,board:copy(best),stats:copy(bestStats),...(bestValidation?{validation:copy(bestValidation)}:{}),counters:merge(detail.counters)});
+      await emit({type:'progress',phase:'checking',board:copy(best),stats:copy(bestStats),message:bestStats.unrouted+' connections left in the best checked result.',counters:merge(detail.counters)});
+      const choice=await yieldTask.requestContinuation({...detail,stats:copy(bestStats||detail.stats),counters:merge(detail.counters),nextAttempt:(detail.nextAttempt||0)+offset});
+      if(!yieldTask.managesBudget)deadline+=clock()-askedAt;
+      if(choice?.action==='continue'){
+        const added=Number(choice.extraAttempts);if(Number.isFinite(added)&&added>=1)total+=Math.min(100,Math.floor(added));
+        const extraTimeMs=Number(choice.extraTimeMs);if(!yieldTask.managesBudget&&Number.isFinite(extraTimeMs)&&extraTimeMs>0)deadline=Math.max(deadline,clock())+extraTimeMs;
+      }
+      return choice;
+    }:null;
+    const addTotals=result=>{for(const name of ['attempt','refinement','repair'])totals[name]+=result?.counters?.[name]?.completed||0;};
+    later=total-firstShare;
+    emit({type:'progress',phase:'routing',message:'Trying routes that add vias only where a connection needs one.'});
+    // The first layout gets at most half of the time budget, so a slow board
+    // still reaches the escape layouts before the limit.
+    const started=clock(),firstBudget=(options.timeoutMinutes||30)*30000;let firstCut=false;
+    const firstStopped=()=>{if(stopped())return true;if(clock()-started>=firstBudget)firstCut=true;return firstCut;};
+    const first=await routePlan(input,{...options,fanout:false,maxPasses:firstShare},phaseEmit,firstStopped,{stopped:firstStopped,adaptive:true});
+    if(!best||better(first.stats,bestStats)){best=first.board;bestStats=first.stats;}
+    const log=[...(first.log||[])];let result=first;
+    if(!stopped()&&bestStats.unrouted>0){
+      addTotals(first);offset=totals.attempt;phase=2;later=0;
+      const attempts=Math.max(1,total-offset);
+      const message=bestStats.unrouted+' connections left. Trying layouts with prepared pad escapes · attempts '+(offset+1)+'–'+(offset+attempts)+'/'+Math.max(total,offset+attempts)+'.';
+      log.push(message);emit({type:'progress',phase:'routing',message});
+      result=await routePlan(input,{...options,maxPasses:attempts},phaseEmit,stopped,{stopped,requestContinuation});
+      if(better(result.stats,bestStats)){best=result.board;bestStats=result.stats;}
+      log.push(...(result.log||[]));
+    }else later=0;
+    if(firstCut&&bestPhase===1&&bestStats.unrouted<first.initialStats.unrouted&&options.optimize!==false&&optimizer&&!stopped()){
+      // The first layout stopped at its time share before refinement. Refine
+      // the kept result with the same checks as an explicit refinement.
+      const refined=await refineCurrentBest(best,options,event=>{if(event?.type==='checkpoint'&&better(event.stats,bestStats)){best=event.board;bestStats=event.stats;bestValidation=event.validation||null;return emit({...event,counters:lastCounters});}},stopped);
+      if(refined&&better(refined.stats,bestStats)){best=refined.board;bestStats=refined.stats;}
+    }
+    const counters=merge(result.counters,true);if(counters)counters.work=null;
+    await emit({type:'progress',phase:'checking',board:copy(best),stats:copy(bestStats),message:bestStats.unrouted+' connections left.',log:false,counters});
+    return{board:best,stats:bestStats,initialStats:first.initialStats,log,counters,stopped:stopped()};
+  }
   // Smart search learns which terminal escapes a stalled layout needs to
   // retain. Each layout is exploratory; only a checked result that preserves
   // the user's original connections can replace the interruption-safe best.
   async function route(input,options={},emit=()=>{},isCancelled=()=>false){
     const adaptive=options.reworkExistingRoutes===true&&options.fanout!==false&&!!fanout&&options.deepSearch!==false&&!options.fanoutOnly&&!options.benchmarkMode;
-    if(!adaptive)return routePlan(input,options,emit,isCancelled);
+    if(!adaptive){
+      if(options.fanout!==false&&!!fanout&&!options.fanoutOnly&&options.deepSearch!==false&&fanoutCanAddEscapes(input))return routeEscapesLast(input,options,emit,isCancelled);
+      return routePlan(input,options,emit,isCancelled);
+    }
     const clock=typeof yieldTask?.now==='function'?()=>yieldTask.now():()=>Date.now();
     let deadline=clock()+(options.timeoutMinutes||30)*60000;
     const stopped=()=>isCancelled()||(!yieldTask?.managesBudget&&clock()>=deadline);
@@ -438,7 +553,7 @@ function createRamenRouter(geometry, optimizer, fanout, yieldTask) {
     measurement?.grid({width:nx,height:ny,layers:layerCount,step,units:original.units.name,positions:total});
     const traceLayers=net=>net.useLayers||original.layers.map(l=>l.index);
     const idx=(x,y,l)=>l*plane+y*nx+x, xy=id=>{let q=id%plane;return[bx+(q%nx)*step,by+Math.floor(q/nx)*step,Math.floor(id/plane)];};
-    const boundaryEdges=G.boundaryEdges(original);
+    const boundaryEdges=G.boundaryEdges(original),boardLocator=G.boardLocator(original,boundaryEdges),edgeGap=G.boardEdgeClearance(original);
     const padShapes=[];for(const p of original.pads)for(const shape of p.shapes)padShapes.push({pad:p,shape,box:G.shapeBounds(shape)});
     const bases=new Map(),maxRasterCaches=Math.max(1,Math.min(4,Math.floor(96000000/(total*6*4))));
     const clearanceOf=n=>n?.routingClearance??n?.clearance??original.defaultClearance??0;
@@ -487,7 +602,7 @@ function createRamenRouter(geometry, optimizer, fanout, yieldTask) {
       return !stopped();
     }
     function allowed(arr,id,net){return arr[id]===0||arr[id]===net;}
-    function inside(x,y,r){r+=G.boardEdgeClearance(original);if(x<original.bounds.minX+r||x>original.bounds.maxX-r||y<original.bounds.minY+r||y>original.bounds.maxY-r)return false;if(original.outlines.length&&!original.outlines.some(p=>G.pointInPolygon(x,y,p)))return false;for(const hole of original.holes||[])if(G.pointInPolygon(x,y,hole))return false;for(const p of [...original.outlines,...(original.holes||[])])for(let k=0;k<p.length;k++)if(segmentDistance(x,y,p[k],p[(k+1)%p.length])<r-EPS)return false;return true;}
+    function inside(x,y,r){r+=edgeGap;if(x<original.bounds.minX+r||x>original.bounds.maxX-r||y<original.bounds.minY+r||y>original.bounds.maxY-r)return false;if(!boardLocator.inBoard(x,y))return false;for(const [a,b] of boardLocator.rawEdgesNear({minX:x-r,minY:y-r,maxX:x+r,maxY:y+r}))if(segmentDistance(x,y,a,b)<r-EPS)return false;return true;}
     async function getRaster(net){
       const finish=measurement?.begin('preparing');try{
       let lastRasterYield=Date.now();
@@ -515,10 +630,16 @@ function createRamenRouter(geometry, optimizer, fanout, yieldTask) {
         bases.set(key,c);
       }
       if(c.generation!==generation){
-        c.dyn.fill(0);c.thickDyn.fill(0);c.viaDyn.fill(0);const guard=step*0.72;
-        const traces=board.traces.slice(locked.traces.length),vias=board.vias.slice(locked.vias.length);let drawn=0;
-        for(const t of traces){let clear=Math.max(clearanceOf(net),clearanceOf(rules.get(t.net)));drawTrace(c.dyn,t,net.width/2+t.width/2+clear,t.net);drawTrace(c.thickDyn,t,net.width/2+t.width/2+clear+guard,t.net);drawTrace(c.viaDyn,t,c.via.diameter/2+t.width/2+clear,t.net);if(++drawn%24===0){detail('Updating route clearances · '+net.name+' · '+drawn+'/'+(traces.length+vias.length)+' items',{stage:'route-clearances',processed:drawn,total:traces.length+vias.length},finishing?'finishing':'routing');if(Date.now()-lastRasterYield>=24){await yieldNow();lastRasterYield=Date.now();}if(stopped())return c;}}
-        for(const v of vias){let clear=Math.max(clearanceOf(net),clearanceOf(rules.get(v.net)));drawVia(c.dyn,v,net.width/2+v.diameter/2+clear,v.net);drawVia(c.thickDyn,v,net.width/2+v.diameter/2+clear+guard,v.net);drawVia(c.viaDyn,v,c.via.diameter/2+v.diameter/2+clear,v.net);if(++drawn%24===0){detail('Updating route clearances · '+net.name+' · '+drawn+'/'+(traces.length+vias.length)+' items',{stage:'route-clearances',processed:drawn,total:traces.length+vias.length},finishing?'finishing':'routing');if(Date.now()-lastRasterYield>=24){await yieldNow();lastRasterYield=Date.now();}if(stopped())return c;}}
+        const guard=step*0.72;
+        let traces=board.traces.slice(locked.traces.length),vias=board.vias.slice(locked.vias.length),drawn=0;
+        // Most generations only add copper. A cell keeps one owner or becomes
+        // shared, whatever the drawing order, so drawing just the new items
+        // gives the same raster as a full redraw. Any removal redraws it all.
+        const kept=c.drawnTraces&&c.drawnVias&&c.drawnTraces.size<=traces.length&&c.drawnVias.size<=vias.length&&(()=>{const t=new Set(traces),v=new Set(vias);for(const item of c.drawnTraces)if(!t.has(item))return false;for(const item of c.drawnVias)if(!v.has(item))return false;return true;})();
+        if(kept){traces=traces.filter(item=>!c.drawnTraces.has(item));vias=vias.filter(item=>!c.drawnVias.has(item));}
+        else{c.dyn.fill(0);c.thickDyn.fill(0);c.viaDyn.fill(0);c.drawnTraces=new Set();c.drawnVias=new Set();}
+        for(const t of traces){c.drawnTraces.add(t);let clear=Math.max(clearanceOf(net),clearanceOf(rules.get(t.net)));drawTrace(c.dyn,t,net.width/2+t.width/2+clear,t.net);drawTrace(c.thickDyn,t,net.width/2+t.width/2+clear+guard,t.net);drawTrace(c.viaDyn,t,c.via.diameter/2+t.width/2+clear,t.net);if(++drawn%24===0){detail('Updating route clearances · '+net.name+' · '+drawn+'/'+(traces.length+vias.length)+' items',{stage:'route-clearances',processed:drawn,total:traces.length+vias.length},finishing?'finishing':'routing');if(Date.now()-lastRasterYield>=24){await yieldNow();lastRasterYield=Date.now();}if(stopped())return c;}}
+        for(const v of vias){c.drawnVias.add(v);let clear=Math.max(clearanceOf(net),clearanceOf(rules.get(v.net)));drawVia(c.dyn,v,net.width/2+v.diameter/2+clear,v.net);drawVia(c.thickDyn,v,net.width/2+v.diameter/2+clear+guard,v.net);drawVia(c.viaDyn,v,c.via.diameter/2+v.diameter/2+clear,v.net);if(++drawn%24===0){detail('Updating route clearances · '+net.name+' · '+drawn+'/'+(traces.length+vias.length)+' items',{stage:'route-clearances',processed:drawn,total:traces.length+vias.length},finishing?'finishing':'routing');if(Date.now()-lastRasterYield>=24){await yieldNow();lastRasterYield=Date.now();}if(stopped())return c;}}
         c.generation=generation;
       }
       return c;
@@ -1057,7 +1178,12 @@ function createRamenRouter(geometry, optimizer, fanout, yieldTask) {
       return restored;
     }
     say("Routing grid: "+nx+' × '+ny+' grid, '+layerCount+' layers, '+step.toPrecision(3)+' '+original.units.name+' step.',{phase:'routing',pass:0,board:copy(best),stats:bestStats});
-    let nextAttempt=1,stage=0;
+    let nextAttempt=1,stage=0,pendingCandidate=null,nextCandidateCheck=0;
+    async function checkCandidate(candidate,connection,pass){
+      const started=Date.now(),candidateStats=stats(candidate,true,connection);
+      nextCandidateCheck=Date.now()+3*(Date.now()-started);
+      if(scoreBetter(candidateStats,bestStats)&&safeRoutingCandidate(candidate,candidateStats)){best=copy(candidate);bestStats=candidateStats;await checkpoint(pass);}
+    }
     while(nextAttempt<=passes&&!stopped()){
     stage++;
     const stageStart=nextAttempt,stageEnd=Math.min(stageStart+11,passes);
@@ -1096,9 +1222,16 @@ function createRamenRouter(geometry, optimizer, fanout, yieldTask) {
       while(queue.length&&processed<maxWork&&!stopped()){
         let net=queue.shift(),count=(attempts.get(net.id)||0)+1;routeActivity={pass,netId:net.id,netName:net.name,processed,total:maxWork,attempt:count};attempts.set(net.id,count);if(count>3){currentFailures.add(net.id);continue;}if(!repairMode)removeNet(net.id);let result=await routeNet(net,(walkingMode||pass>1)&&count<3,repairMode);processed++;if(result.failed)currentFailures.add(net.id);else currentFailures.delete(net.id);for(const id of result.ripped){let n=rules.get(id);if(n&&!queue.some(x=>x.id===id))queue.push(n);currentFailures.add(id);}prioritizeShort(queue);
         const candidateConnection=connectivity(board);
-        if(candidateConnection.unrouted<bestStats.unrouted){if(detail('Checking improved route · '+net.name,{stage:'candidate-check'},'checking'))await yieldNow();let candidateStats=stats(board,true,candidateConnection);if(scoreBetter(candidateStats,bestStats)&&safeRoutingCandidate(board,candidateStats)){best=copy(board);bestStats=candidateStats;await checkpoint(pass);}}
+        if(candidateConnection.unrouted<bestStats.unrouted&&(!pendingCandidate||candidateConnection.unrouted<pendingCandidate.unrouted)){
+          // A full rule check after every improving net dominates large
+          // boards. Check at most a quarter of the time and hold the latest
+          // improvement until then; the pass end checks any held candidate.
+          if(Date.now()>=nextCandidateCheck){pendingCandidate=null;if(detail('Checking improved route · '+net.name,{stage:'candidate-check'},'checking'))await yieldNow();await checkCandidate(board,candidateConnection,pass);}
+          else pendingCandidate={board:copy(board),unrouted:candidateConnection.unrouted};
+        }
         if(processed%3===0){if(Date.now()-lastPreview>=1200){lastPreview=Date.now();emit({type:'progress',phase:'routing',pass,message:"Attempt "+pass+' · '+processed+' net attempts · '+queue.length+' queued · last '+net.name,activity:{...routeActivity,processed,queued:queue.length,stage:'net-complete'},board:copy(board),stats:stats(board,false,candidateConnection)});}await yieldNow();}
       }
+      if(pendingCandidate&&pendingCandidate.unrouted<bestStats.unrouted){const held=pendingCandidate.board;pendingCandidate=null;await checkCandidate(held,connectivity(held),pass);}pendingCandidate=null;
       emit({type:'progress',phase:'checking',pass,message:"Checking all clearances and connections"});await yieldNow();let measured=stats(board,true);if(scoreBetter(measured,bestStats)&&safeRoutingCandidate(board,measured)){best=copy(board);bestStats=measured;await checkpoint(pass);}if(walkingMode){
         if(measured.unrouted<=Math.max(12,bestStats.unrouted+6)&&legalExploration(board,measured))explorationSeed=copy(board);
         else explorationSeed=restoreRoutingPrefix(best);
@@ -1229,11 +1362,12 @@ function createRamenRouter(geometry, optimizer, fanout, yieldTask) {
     }
     finishing=false;repairRound=0;if(!reworkExisting){congestionHistory=null;ripHistory.clear();}
     let continuationAccepted=false;
-    if(!context.adaptive&&nextAttempt>passes&&bestStats.unrouted>0&&!stopped()&&typeof yieldTask?.requestContinuation==='function'){
+    const askContinuation=typeof context.requestContinuation==='function'?context.requestContinuation:typeof yieldTask?.requestContinuation==='function'?yieldTask.requestContinuation:null;
+    if(!context.adaptive&&nextAttempt>passes&&bestStats.unrouted>0&&!stopped()&&askContinuation){
       await checkpoint(counters.attempt.current,'checking');
       const remainingLinks=missingPadLinks(connectivity(best));
       const askedAt=Date.now();
-      const choice=await yieldTask.requestContinuation({reason:'attempts',stats:copy(bestStats),initialStats:copy(initialStats),counters:counterSnapshot(),nextAttempt,remainingPadLinks:remainingLinks,canRefine:!!optimizer,canFlexibleFinish:!!flexibleFinisher&&remainingLinks>0&&remainingLinks<=4});
+      const choice=await askContinuation({reason:'attempts',stats:copy(bestStats),initialStats:copy(initialStats),counters:counterSnapshot(),nextAttempt,remainingPadLinks:remainingLinks,canRefine:!!optimizer,canFlexibleFinish:!!flexibleFinisher&&remainingLinks>0&&remainingLinks<=4});
       if(!yieldTask.managesBudget)deadline+=Date.now()-askedAt;
       if(isCancelled())break;
       if(choice?.action!=='continue')break;

@@ -364,7 +364,9 @@ function createRamenGeometry(onActivity=null) {
     const resolve=net=>net&&typeof net==='object'?net:(board.nets||[]).find(n=>netKey(n.id)===netKey(net));
     const a=resolve(netA),b=resolve(netB),base=Math.max(0,board.crossClassClearance??board.defaultClearance??0);
     if(board.clearanceMode!=='specctra-class-matrix')return Math.max(0,a?.clearance??base,b?.clearance??base);
-    if(!a||!b)return base;
+    // Copper without a net (an unconnected pin, a mounting pad) belongs to the
+    // default class. A wider class rule on the other side still applies to it.
+    if(!a||!b){const net=a||b;if(!net)return base;return Math.max(base,Math.max(0,board.classClearances?.[net.clearanceClass??'default']??net.clearance??base));}
     const ca=a.clearanceClass??'default',cb=b.clearanceClass??'default';
     const value=c=>Math.max(0,board.classClearances?.[c]??(c===ca?a.clearance:b.clearance)??base);
     return ca===cb?value(ca):Math.max(base,value(ca),value(cb));
@@ -508,7 +510,62 @@ function createRamenGeometry(onActivity=null) {
     }
     return board.edgeClearance||0;
   }
+  // Boards with rounded corners have hundreds of outline edges, and routing
+  // asks millions of times whether copper stays inside them. A locator bins
+  // the edges once per edge list. Its answers equal a full scan: it skips only
+  // edges whose bounding box is too far away to matter, and it reuses a
+  // point-in-board answer only inside grid cells that no outline edge touches.
+  const locatorCache=new WeakMap();
+  function boardLocator(board,edges=boundaryEdges(board)) {
+    const cached=locatorCache.get(edges);if(cached)return cached;
+    const raw=[...(board.outlines||[]),...(board.holes||[]).map(h=>h.points||h)].flatMap(poly=>poly.map((p,i)=>[p,poly[(i+1)%poly.length]]));
+    const all=edges.concat(raw);
+    let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    for(const [a,b] of all){minX=Math.min(minX,a[0],b[0]);minY=Math.min(minY,a[1],b[1]);maxX=Math.max(maxX,a[0],b[0]);maxY=Math.max(maxY,a[1],b[1]);}
+    if(!all.length||!Number.isFinite(minX)){const fallback={inBoard:(x,y)=>pointInBoard(x,y,board),edgesNear:()=>edges,rawEdgesNear:()=>raw};locatorCache.set(edges,fallback);return fallback;}
+    const n=Math.max(8,Math.min(256,Math.ceil(Math.sqrt(all.length)*4)));
+    const cellW=Math.max((maxX-minX)/n,EPS),cellH=Math.max((maxY-minY)/n,EPS);
+    const tol=EPS*4+64*Number.EPSILON*Math.max(1,Math.abs(minX),Math.abs(minY),Math.abs(maxX),Math.abs(maxY));
+    const cells=Array.from({length:n*n},()=>null),inside=new Int8Array(n*n);
+    const col=x=>Math.max(0,Math.min(n-1,Math.floor((x-minX)/cellW))),row=y=>Math.max(0,Math.min(n-1,Math.floor((y-minY)/cellH)));
+    const boxes=all.map(([a,b])=>({minX:Math.min(a[0],b[0]),minY:Math.min(a[1],b[1]),maxX:Math.max(a[0],b[0]),maxY:Math.max(a[1],b[1])}));
+    boxes.forEach((box,i)=>{for(let y=row(box.minY-tol);y<=row(box.maxY+tol);y++)for(let x=col(box.minX-tol);x<=col(box.maxX+tol);x++){const k=y*n+x;(cells[k]||(cells[k]=[])).push(i);}});
+    const stamps=new Uint32Array(all.length);let stamp=0;
+    function near(box,from,to){
+      if(++stamp>0xFFFFFFF0){stamps.fill(0);stamp=1;}
+      const out=[];
+      if(box.maxX<minX-tol||box.minX>maxX+tol||box.maxY<minY-tol||box.minY>maxY+tol)return out;
+      for(let y=row(box.minY);y<=row(box.maxY);y++)for(let x=col(box.minX);x<=col(box.maxX);x++){
+        const list=cells[y*n+x];if(!list)continue;
+        for(const i of list){if(i<from||i>=to||stamps[i]===stamp)continue;stamps[i]=stamp;const e=boxes[i];
+          if(e.maxX>=box.minX&&e.minX<=box.maxX&&e.maxY>=box.minY&&e.minY<=box.maxY)out.push(all[i]);}
+      }
+      return out;
+    }
+    const locator={
+      inBoard(x,y){
+        if(x<minX||x>maxX||y<minY||y>maxY)return pointInBoard(x,y,board);
+        const cx=Math.min(n-1,Math.floor((x-minX)/cellW)),cy=Math.min(n-1,Math.floor((y-minY)/cellH)),k=cy*n+cx;
+        if(cells[k])return pointInBoard(x,y,board);
+        if(!inside[k])inside[k]=pointInBoard(minX+(cx+.5)*cellW,minY+(cy+.5)*cellH,board)?1:2;
+        return inside[k]===1;
+      },
+      edgesNear:box=>near(box,0,edges.length),
+      rawEdgesNear:box=>near(box,edges.length,all.length)
+    };
+    locatorCache.set(edges,locator);return locator;
+  }
+  // Default-argument callers build a fresh edge list each time; index a list
+  // only once it is reused, so a one-off check never pays for the grid.
+  const locatorUses=new WeakMap();
+  function cachedLocator(board,edges){
+    if(locatorCache.has(edges))return locatorCache.get(edges);
+    const uses=(locatorUses.get(edges)||0)+1;locatorUses.set(edges,uses);
+    return uses>1&&edges.length>8?boardLocator(board,edges):null;
+  }
   function shapeInsideBoard(shape,board,edges=boundaryEdges(board),edgeClearance=boardEdgeClearance(board)) {
+    const locator=cachedLocator(board,edges);
+    if(locator)return shapeInsideBoardIndexed(shape,board,locator,edgeClearance);
     const core=shapeCore(shape);
     if(core.points.some(p=>!pointInBoard(p[0],p[1],board)))return false;
     for(const [a,b] of core.edges){const ts=[0,1],dx=b[0]-a[0],dy=b[1]-a[1];
@@ -522,6 +579,23 @@ function createRamenGeometry(onActivity=null) {
       ts.sort((x,y)=>x-y);for(let j=1;j<ts.length;j++){const t=(ts[j-1]+ts[j])/2;if(!pointInBoard(a[0]+dx*t,a[1]+dy*t,board))return false;}
     }
     // A polygon can entirely enclose a hole without its edges crossing the hole.
+    if(core.polygon)for(const hole of board.holes||[])for(const p of hole.points||hole)if(pointInShape(p[0],p[1],shape))return false;
+    return true;
+  }
+  function shapeInsideBoardIndexed(shape,board,locator,edgeClearance) {
+    const core=shapeCore(shape),margin=core.radius+edgeClearance;
+    for(const p of core.points)if(!locator.inBoard(p[0],p[1]))return false;
+    const reach=Math.max(0,margin)+EPS*4+64*Number.EPSILON*Math.max(1,...core.points.map(p=>Math.max(Math.abs(p[0]),Math.abs(p[1]))));
+    for(const [a,b] of core.edges){const ts=[0,1],dx=b[0]-a[0],dy=b[1]-a[1];
+      const near=locator.edgesNear({minX:Math.min(a[0],b[0])-reach,minY:Math.min(a[1],b[1])-reach,maxX:Math.max(a[0],b[0])+reach,maxY:Math.max(a[1],b[1])+reach});
+      for(const [c,d] of near){
+        const dist=distanceSegments(a,b,c,d);
+        if(dist+EPS<margin)return false;
+        const ex=d[0]-c[0],ey=d[1]-c[1],den=dx*ey-dy*ex;
+        if(Math.abs(den)>EPS*EPS){const t=((c[0]-a[0])*ey-(c[1]-a[1])*ex)/den,u=((c[0]-a[0])*dy-(c[1]-a[1])*dx)/den;if(t>0&&t<1&&u>=0&&u<=1)ts.push(t);}
+      }
+      ts.sort((x,y)=>x-y);for(let j=1;j<ts.length;j++){const t=(ts[j-1]+ts[j])/2;if(!locator.inBoard(a[0]+dx*t,a[1]+dy*t))return false;}
+    }
     if(core.polygon)for(const hole of board.holes||[])for(const p of hole.points||hole)if(pointInShape(p[0],p[1],shape))return false;
     return true;
   }
@@ -592,7 +666,8 @@ function createRamenGeometry(onActivity=null) {
       if(q.object.uid<=p.object.uid)continue;
       if(observesActivity)activityAt(activity,p,q,undefined,undefined,'Checking the space between copper');
       const same=netKey(p.net)!==null&&netKey(p.net)===netKey(q.net);
-      if(!same){const required=clearance(board,nets.get(netKey(p.net)),nets.get(netKey(q.net)));if(separatedPolygon(p.shape,q.shape,required))continue;const actual=distanceShapes(p.shape,q.shape);if(actual+EPS<required||actual<=EPS)
+      if(!same){let required=clearance(board,nets.get(netKey(p.net)),nets.get(netKey(q.net)));
+        if(p.object.kind==='pad'&&q.object.kind==='pad'&&Number.isFinite(board.padPadClearance))required=Math.max(0,board.padPadClearance);if(separatedPolygon(p.shape,q.shape,required))continue;const actual=distanceShapes(p.shape,q.shape);if(actual+EPS<required||actual<=EPS)
         violation(actual<=EPS?'short':'clearance',`c:${p.object.uid}:${q.object.uid}:${p.layer}`,{layer:p.layer,a:{kind:p.object.kind,index:p.object.index,id:p.object.id,net:p.net},b:{kind:q.object.kind,index:q.object.index,id:q.object.id,net:q.net},actual,required});
       }else{
         if(p.object.kind==='via'&&q.object.kind==='via'){
@@ -654,7 +729,7 @@ function createRamenGeometry(onActivity=null) {
       copperFillCount:(board.copperFills||[]).length,
       netCount:(board.nets||[]).length,componentCount:new Set((board.pads||[]).map(p=>p.component)).size,layerCount:(board.layers||[]).length};
   }
-  return {EPS,distance,distancePointSegment,pointInPolygon,pointInShape,pointInBoard,pointOnSegment,segmentIntersection,closestPointOnSegment,
+  return {EPS,boardLocator,distance,distancePointSegment,pointInPolygon,pointInShape,pointInBoard,pointOnSegment,segmentIntersection,closestPointOnSegment,
     closestSegmentPoints,distanceSegments,closestShapePoints,distanceShapes,distancePointShape,distanceSegmentShape,nearestPointOnShape,
     shapeBounds,boxesOverlap,spatialIndex,unionFind,copper,contactChecker,connectivity,boundaryEdges,shapeInsideBoard,applyBoardEdgeClearance,boardEdgeClearance,clearance,viaLayers,viaDiameter,samePhysicalVia,viaSpacing,padEscapeLimit,isPermittedLayerEscape,validate,stats};
 }

@@ -328,6 +328,10 @@ function createRamenDSN() {
           if (type) {
             const names = atoms(type).slice(1).map(String);
             if (names.includes('smd_to_turn_gap')) { board.warnings.push('The pad-to-bend preference (smd_to_turn_gap) is kept in the exported DSN, but does not guide this routing run.'); continue; }
+            // Pad-to-pad spacing (KiCad writes it for every board) belongs to
+            // placement: routing never creates or moves pads. Keep the value
+            // only for checking imported pads; tracks and vias use the general rule.
+            if (context === 'default' && names.length && names.every(x => x === 'smd_smd')) { board.padPadClearance = value; continue; }
             if (value !== clearance || names.some(x => !['default_smd','smd_smd','wire_smd','smd_wire','wire_wire','default','smd','wire'].includes(x)))
               fail('Pair-specific clearance rule ' + names.join(' ') + ' is not supported.');
           } else clearance = value;
@@ -426,12 +430,14 @@ function createRamenDSN() {
       if (choices && choices.some(v => !board.viaDefs.some(d => d.name === v))) fail('Unknown via in net class ' + cls[1] + '.');
       const active = first(circuit,'use_layer'), activeLayers = active ? atoms(active).slice(1).flatMap(x => layerNumbers(x)) : everyLayer.slice();
       if (!activeLayers.length) fail('Net class ' + cls[1] + ' has no allowed routing layers. Choose at least one.');
-      const names = atoms(cls).slice(2);
+      // EasyEDA Pro lists class members in single quotes ('GND') without
+      // declaring that quote character; accept the quoted spelling of a net.
+      const names = atoms(cls).slice(2).map(name => !netByName.has(name) && /^'.+'$/.test(String(name)) && netByName.has(String(name).slice(1,-1)) ? String(name).slice(1,-1) : name);
       if(cls[1]==='default') {
         defaultWidth=rules.width;defaultClearance=rules.clearance;
         board.defaultWidth=defaultWidth;board.defaultClearance=defaultClearance;
         classClearances.set('default',defaultClearance);
-        if(defaultClearance!==board.structureClearance && globalRules.some(scope=>children(scope).some(rule=>['clear','clearance'].includes(tag(rule))&&first(rule,'type'))))
+        if(defaultClearance!==board.structureClearance && globalRules.some(scope=>children(scope).some(rule=>['clear','clearance'].includes(tag(rule))&&first(rule,'type')&&atoms(first(rule,'type')).slice(1).some(x=>String(x)!=='smd_smd'))))
           fail('Changing default-class clearance while also using clearance rules for different object types cannot be applied yet.');
         for(const net of board.nets)Object.assign(net,rules,{viaName:choices?.[0]||null,useLayers:[...new Set(activeLayers)]});
       }
@@ -500,7 +506,8 @@ function createRamenDSN() {
       const image = images.get(component[1]); if (!image) fail('The component footprint is missing: ' + component[1] + '.');
       allowed(image,['pin','keepout','via_keepout','place_keepout','outline'],'image ' + image[1]);
       for (const p of children(component,'place')) {
-        allowed(p,['lock_type'],'placement ' + p[1]);
+        // KiCad writes the part number (PN) on each placement; it is a label only.
+        allowed(p,['lock_type','pn'],'placement ' + p[1]);
         const a = atoms(p); if (a.length !== 6 || !['front','back'].includes(a[4])) fail('Check the position, board side and rotation of component ' + a[1] + '.');
         const place = { name:a[1],x:n(a[2]),y:n(a[3]),back:a[4]==='back',rotation:n(a[5],'rotation') };
         for (const pin of children(image,'pin')) {
@@ -539,6 +546,22 @@ function createRamenDSN() {
       board.copperFills.push(fill);
     }
     for(const plane of children(structure,'plane')){allowed(plane,['polygon','rect','window'],'copper plane');copperRegionRead(plane,true);}
+    // KiCad exports each copper zone as a structure plane holding the zone's
+    // outline, not its filled copper. An outline that covers other nets' pads
+    // can't be real copper (it would short them); the PCB editor refills it
+    // around the new routes. Treat such outlines as pour areas: no obstacle and
+    // no connection, so every net is joined with real tracks and vias.
+    board.pourOutlines=[];
+    board.copperFills=board.copperFills.filter(fill=>{
+      if(!fill._dsnPlane)return true;
+      const covers=board.pads.some(pad=>pad.net!==fill.net&&pad.shapes.some(shape=>shape.layer===fill.layer)&&inside([pad.x,pad.y],fill.points)&&!fill.holes.some(hole=>inside([pad.x,pad.y],hole)));
+      if(covers)board.pourOutlines.push(fill);
+      return !covers;
+    });
+    if(board.pourOutlines.length){
+      const names=[...new Set(board.pourOutlines.map(fill=>board.nets.find(net=>net.id===fill.net)?.name).filter(Boolean))];
+      board.warnings.push('Copper zone outlines for '+names.join(', ')+' are treated as pours your PCB editor refills: routes may cross them, and these nets are connected with tracks and vias. Refill zones after importing the session.');
+    }
     const wiring = first(ast,'wiring');
     if (wiring) {
       allowed(wiring,['wire','via'],'wiring');
@@ -859,7 +882,7 @@ function createRamenDSN() {
       if(node.length>2)network.push(node);
     }
     const sessionName=/\.dsn$/i.test(filename)?filename.replace(/\.dsn$/i,'.ses'):filename+'.ses';
-    const session=['session',sessionName,['base_design',filename],['placement',['resolution',board.units.name,String(resolution)]],['routes',['resolution',board.units.name,String(resolution)],['parser',['host_cad','RamenRouter JavaScript'],['host_version','0.4.4']],library,network]];
+    const session=['session',sessionName,['base_design',filename],['placement',['resolution',board.units.name,String(resolution)]],['routes',['resolution',board.units.name,String(resolution)],['parser',['host_cad','RamenRouter JavaScript'],['host_version','0.4.5']],library,network]];
     return astWrite(session)+'\n';
   }
   return { parse, exportSes, exportDsn, exportSesReport, clearRoutingDsn, setNetRoutingRules, setNetRoutingLayers, setBoardScale, exportRoutedDsn };
