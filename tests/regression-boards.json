@@ -1,0 +1,16 @@
+{
+  "source": "Public KiCad boards from the PCBench set in the freerouting repository (fetched at test time, not stored here).",
+  "repository": "https://github.com/freerouting/freerouting",
+  "commit": "53bd637bc6866824bc6c679dbabb5f3f3b1bf2af",
+  "folder": "scripts/benchmark/fixtures/PCBench",
+  "options": { "maxPasses": 4, "timeoutMinutes": 60, "benchmarkMode": true },
+  "boards": [
+    "Starburst-One_alpha",
+    "ADC-DAC-16bit_ADC-DAC-16bit",
+    "pcb-ks0108-128x64-glcd_circuit",
+    "kitspace_level_shifter",
+    "SPI-shift-register-CS_SPI shift register CS",
+    "LadyBugShield_LBS-TEST1",
+    "stm32_ccd_camera_ccd"
+  ]
+}

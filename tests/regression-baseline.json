@@ -1,0 +1,44 @@
+{
+  "Starburst-One_alpha": {
+    "unrouted": 0,
+    "ruleIssues": 0,
+    "vias": 3,
+    "lengthMm": 95.54
+  },
+  "ADC-DAC-16bit_ADC-DAC-16bit": {
+    "unrouted": 0,
+    "ruleIssues": 0,
+    "vias": 15,
+    "lengthMm": 185.95
+  },
+  "pcb-ks0108-128x64-glcd_circuit": {
+    "unrouted": 0,
+    "ruleIssues": 0,
+    "vias": 25,
+    "lengthMm": 358.78
+  },
+  "kitspace_level_shifter": {
+    "unrouted": 0,
+    "ruleIssues": 2,
+    "vias": 2,
+    "lengthMm": 444.48
+  },
+  "SPI-shift-register-CS_SPI shift register CS": {
+    "unrouted": 0,
+    "ruleIssues": 0,
+    "vias": 29,
+    "lengthMm": 1599.81
+  },
+  "LadyBugShield_LBS-TEST1": {
+    "unrouted": 0,
+    "ruleIssues": 0,
+    "vias": 28,
+    "lengthMm": 368.72
+  },
+  "stm32_ccd_camera_ccd": {
+    "unrouted": 0,
+    "ruleIssues": 0,
+    "vias": 77,
+    "lengthMm": 637.85
+  }
+}

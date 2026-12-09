@@ -1,0 +1,35 @@
+name: Checks
+on:
+  push:
+  pull_request:
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: for f in scripts/*.js tools/*.js tests/*.js; do node --check "$f"; done
+      - name: Tests
+        run: node tests/run-tests.js
+  routing-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch the public test boards
+        run: |
+          commit=$(node -p "require('./tests/regression-boards.json').commit")
+          git init -q boards && cd boards
+          git remote add origin https://github.com/freerouting/freerouting
+          git sparse-checkout set --no-cone 'scripts/benchmark/fixtures/PCBench/**/unrouted.dsn'
+          git fetch -q --depth 1 --filter=blob:none origin "$commit"
+          git checkout -q FETCH_HEAD
+      - name: Route and compare with the baseline
+        run: node tests/regression.js boards/scripts/benchmark/fixtures/PCBench

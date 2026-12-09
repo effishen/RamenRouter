@@ -2,7 +2,7 @@
 
 (() => {
   const $ = id => document.getElementById(id);
-  const activeStates = new Set(['inspecting', 'clearing', 'updating_rules', 'updating_scale', 'starting', 'running', 'routing', 'fanout', 'optimizing', 'stopping', 'loading', 'pausing', 'paused']);
+  const activeStates = new Set(['inspecting', 'clearing', 'updating_rules', 'updating_scale', 'updating_net', 'starting', 'running', 'routing', 'fanout', 'optimizing', 'stopping', 'loading', 'pausing', 'paused']);
   const terminalStates = new Set(['completed', 'stopped', 'timed_out', 'error', 'failed']);
   const routingOperations = new Set(['run', 'refine-best', 'flexible-finish']);
   const palette = ['#df9676', '#73c7c2', '#c1ab69', '#a394d3', '#83b76e', '#be86a6', '#73a0d0', '#a5b4bf'];
@@ -24,6 +24,7 @@
   let adviceRenderKey = '';
   let announcedAdviceJobId = null;
   let focusedAdvice = null;
+  let selectedNet = null;
   let dismissedStopJobId = null;
   let viewedStopJobId = null;
   let pendingBestViewJobId = null;
@@ -70,7 +71,7 @@
   let drawQueued = false;
 
   const icons = { ready: '○', completed: '✓', stopped: 'Ⅱ', paused: 'Ⅱ', pausing: '◷', timed_out: '◷', error: '!', failed: '!' };
-  const labels = { ready: 'Board ready', inspecting: 'Reading your board', clearing: 'Clearing traces and vias', updating_rules: 'Updating routing rules', updating_scale: 'Updating board scale', starting: 'Getting started', running: 'Routing your board', routing: 'Routing your board', fanout: 'Adding pad escapes', optimizing: 'Refining routes', stopping: 'Stopping safely', pausing: 'Time limit reached', paused: 'Paused · time limit reached', completed: 'Run complete', stopped: 'Run stopped', timed_out: 'Time limit reached', error: 'This run needs a look', failed: 'This run needs a look', idle: 'Ready when you are' };
+  const labels = { ready: 'Board ready', inspecting: 'Reading your board', clearing: 'Clearing traces and vias', updating_rules: 'Updating routing rules', updating_scale: 'Updating board scale', updating_net: 'Updating a net', starting: 'Getting started', running: 'Routing your board', routing: 'Routing your board', fanout: 'Adding pad escapes', optimizing: 'Refining routes', stopping: 'Stopping safely', pausing: 'Time limit reached', paused: 'Paused · time limit reached', completed: 'Run complete', stopped: 'Run stopped', timed_out: 'Time limit reached', error: 'This run needs a look', failed: 'This run needs a look', idle: 'Ready when you are' };
 
   function toast(message, error = false) {
     clearTimeout(toastTimer);
@@ -113,11 +114,17 @@
     return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
   }
 
-  function phaseName(phase) { return ({ reading: 'Reading your board', checking: 'Checking routing rules', advising: 'Looking for placement changes that may help', exporting: 'Getting your exports ready', rasterizing: 'Mapping copper and clearances', loading: 'Loading your board', routing: 'Connecting pads', fanout: 'Finding room for pad escapes', optimizing: 'Refining routes', deep_search: 'Trying different routes', pad_escape: 'Finding a way out of the pads', finishing: 'Working on the remaining connections', 'flexible-finishing': 'Trying small track shifts and bends', updating_rules: 'Updating routing rules', updating_scale: 'Updating board scale' })[phase] || phase; }
+  function phaseName(phase) { return ({ reading: 'Reading your board', checking: 'Checking routing rules', advising: 'Looking for placement changes that may help', exporting: 'Getting your exports ready', rasterizing: 'Mapping copper and clearances', loading: 'Loading your board', routing: 'Connecting pads', fanout: 'Finding room for pad escapes', optimizing: 'Refining routes', deep_search: 'Trying different routes', pad_escape: 'Finding a way out of the pads', finishing: 'Working on the remaining connections', 'flexible-finishing': 'Trying small track shifts and bends', updating_rules: 'Updating routing rules', updating_scale: 'Updating board scale', updating_net: 'Updating a net' })[phase] || phase; }
 
   function isActive() { return Boolean(currentState?.job && activeStates.has(currentState.job.state)); }
   function awaitingMoreTime(job = currentState?.job) { return routingOperations.has(job?.operation) && ['pausing', 'paused'].includes(job.state); }
   function remainingPadLinks(job = currentState?.job) { return job?.bestResult?.remainingPadLinks ?? job?.stats?.remainingPadLinks ?? job?.bestResult?.unrouted; }
+
+  // Every saved checkpoint has passed the full rule check, so the best result
+  // so far can be saved while a routing run continues or waits.
+  function bestSoFarAvailable(job = currentState?.job) {
+    return Boolean(job && isActive() && routingOperations.has(job.operation) && job.bestResult?.available && !job.bestResult.fromInput && job.state !== 'stopping');
+  }
 
   function outputAvailable(type) {
     const output = currentState?.job?.hasOutput;
@@ -312,10 +319,15 @@
     $('routingModeDetail').textContent = fanoutOnlyMode ? 'Add pad escapes, then stop before routing the rest.' : (smartMode ? 'Try different routes and keep the best checked result.' : 'Try one routing attempt.');
     $('routingModeTag').textContent = fanoutOnlyMode ? 'FANOUT' : (smartMode ? 'SMART' : 'DIRECT');
     $('importedCopperOption').hidden = !board?.copperFills?.length;
-    $('downloadSes').disabled = !connected || !outputAvailable('ses') || active;
-    $('downloadDsn').disabled = !connected || !outputAvailable('dsn') || active;
+    const zoneNets = job?.zoneNets || [];
+    $('zoneNetsSetting').hidden = !zoneNets.length;
+    $('zoneNetsNames').textContent = zoneNets.length ? zoneNets.slice(0, 4).join(', ') + (zoneNets.length > 4 ? ` and ${zoneNets.length - 4} more` : '') : 'its net';
+    const bestSoFar = bestSoFarAvailable(job);
+    $('downloadSes').disabled = !connected || !(bestSoFar || (outputAvailable('ses') && !active));
+    $('downloadSes').querySelector('small').textContent = bestSoFar ? `Best so far · ${number(job.bestResult.unrouted)} ${job.bestResult.unrouted === 1 ? 'connection' : 'connections'} left` : 'Import into your PCB editor';
+    $('downloadDsn').disabled = !connected || !(bestSoFar || (outputAvailable('dsn') && !active));
     $('downloadDsn').firstChild.textContent = job?.state === 'ready' ? (job.routingCleared ? 'Unrouted DSN ' : ((job.routingRulesChanged || job.layerRulesChanged) ? 'Board DSN ' : 'Routed DSN ')) : 'Routed DSN ';
-    $('downloadChecks').disabled = !connected || !outputAvailable('report') || active;
+    $('downloadChecks').disabled = !connected || !(bestSoFar || (outputAvailable('report') && !active));
     $('downloadLog').disabled = !connected || !job;
     $('copyLog').disabled = !lastLogs;
     $('runLabel').textContent = $('fanout').checked && $('fanoutOnly').checked ? 'Run SMD escape' : (job && terminalStates.has(job.state) ? 'Route again' : 'Start routing');
@@ -329,6 +341,9 @@
     if (awaitingMoreTime(job)) hint = job.pauseReason === 'attempts' ? 'Add attempts, refine the current best, try flexible finishing, or end this run.' : (job.state === 'paused' ? 'Add time, work on the current best, or end this run.' : 'Finishing this step before pausing. You can add time now.');
     if (!connected) hint = 'Waiting for RamenRouter to get ready.';
     $('runHint').textContent = hint;
+    updateNetSelection();
+    updateRunHistory();
+    updateProgressTrend();
     updateStoppedFeedback();
     updateBestActions();
     updateBudgetFeedback();
@@ -396,6 +411,19 @@
       : (job.state === 'paused' ? 'The current work is paused. Add time to continue here, or try a finishing step on the best checked result.' : 'Finishing this step before pausing. You can add time now, or choose the best checked result.');
     $('finishTimedRun').textContent = checked ? 'End & show best' : 'Stop routing';
     $('timeBudgetStopDetail').textContent = !checked ? 'There is no checked result yet. Stop here to end this run.' : links > 4 ? 'Refinement tidies the current best. Flexible finishing is available for the last four pad connections. End here to review or export the best result.' : 'Refinement tidies the current best. Flexible finishing tries small track shifts and bends without moving components. End here to review or export the best result.';
+    // Point at one sensible next step; every other choice stays available.
+    const progress = (job.runReport?.progress || []).filter(point => Number.isFinite(point.activeMs) && Number.isFinite(point.unrouted));
+    const activeMs = progress.at(-1)?.activeMs || 0;
+    let lastGain = 0; for (let i = progress.length - 1; i > 0; i--) if (progress[i].unrouted < progress[i - 1].unrouted) { lastGain = progress[i].activeMs; break; }
+    const stalled = progress.length >= 2 && activeMs > 0 && activeMs - lastGain > Math.max(60000, activeMs * .4);
+    let recommended = null, why = '';
+    if (checked && links > 0 && links <= 4) { recommended = 'flexiblePausedFinish'; why = `Only ${number(links)} pad ${links === 1 ? 'connection is' : 'connections are'} left: flexible finishing is made for this.`; }
+    else if (!stalled) { recommended = attempts ? 'extendAttemptsButton' : 'extendTimeButton'; why = attempts ? 'It was still improving: more attempts will probably help.' : 'It was still improving: more time will probably help.'; }
+    else if (checked) { recommended = 'finishTimedRun'; why = 'No improvement for a while. End here, then check the missing connections and the advice for each one.'; }
+    for (const id of ['extendAttemptsButton', 'extendTimeButton', 'refinePausedBest', 'flexiblePausedFinish', 'finishTimedRun']) $(id).classList.toggle('recommended', id === recommended);
+    $('timeBudgetSuggestion').hidden = !recommended;
+    document.querySelector('.time-budget-actions').classList.toggle('has-suggestion', Boolean(recommended));
+    $('timeBudgetSuggestion').textContent = recommended ? `Suggested: ${$(recommended).textContent}. ${why}` : '';
     const key = `budget:${job.id}:${job.budgetGeneration || 0}`;
     if (announcedBudgetKey !== key) {
       announcedBudgetKey = key;
@@ -427,6 +455,107 @@
       toast(`Added ${number(extraAttempts)} routing ${extraAttempts === 1 ? 'attempt' : 'attempts'}. Continuing the same run.`);
     } catch (error) { toast(error.message, true); }
     finally { busy = false; updateControls(); }
+  }
+
+  // Select a net by clicking its copper. A selected net can be ripped up and
+  // routed again, or kept fixed so Rework existing routes leaves it alone.
+  function netCopper(name) {
+    const traces = (board?.traces || []).filter(trace => trace.net === name), vias = (board?.vias || []).filter(via => via.net === name);
+    return { traces, vias, fixed: traces.filter(t => t.fixed).length + vias.filter(v => v.fixed).length, pads: (board?.pads || []).filter(pad => pad.net === name).length };
+  }
+  function updateNetSelection() {
+    const job = currentState?.job, idle = Boolean(job && !isActive() && job.state !== 'idle');
+    if (selectedNet && (!board || !(board.pads || []).some(pad => pad.net === selectedNet) && !(board.traces || []).some(trace => trace.net === selectedNet))) selectedNet = null;
+    $('netSelection').hidden = !selectedNet || !idle;
+    if ($('netSelection').hidden) return;
+    const copper = netCopper(selectedNet), routed = copper.traces.length + copper.vias.length, movable = routed - copper.fixed;
+    const gaps = (board.airwires || []).filter(wire => wire.net === selectedNet).length;
+    $('netSelectionTitle').textContent = selectedNet;
+    $('netSelectionDetail').textContent = `${number(copper.traces.length)} ${copper.traces.length === 1 ? 'trace' : 'traces'} · ${number(copper.vias.length)} ${copper.vias.length === 1 ? 'via' : 'vias'}${copper.fixed ? ` · ${number(copper.fixed)} fixed` : ''} · ${gaps ? `${number(gaps)} missing ${gaps === 1 ? 'connection' : 'connections'}` : 'connected'}.`;
+    const allFixed = routed > 0 && copper.fixed === routed;
+    $('fixNetButton').textContent = allFixed ? 'Allow rerouting' : 'Keep its routes fixed';
+    $('ripUpNetButton').disabled = busy || !connected || !movable || hasPreviousRulesDecision();
+    $('fixNetButton').disabled = busy || !connected || !routed || hasPreviousRulesDecision();
+    $('netSelectionNote').textContent = !routed ? 'This net has no traces or vias yet.' : !movable ? 'Every route of this net is fixed. Allow rerouting before ripping it up.' : 'Rip up removes its movable traces and vias. Route again to connect it; every other route is kept. Fixed routes stay put, even with Rework existing routes on.';
+  }
+  async function editSelectedNet(action) {
+    const job = currentState?.job;
+    if (!selectedNet || busy || !connected || isActive() || !job) return;
+    busy = true; updateControls();
+    try { await post('/api/net-routing', { jobId: job.id, net: selectedNet, action }); }
+    catch (error) { toast(error.message, true); }
+    finally { busy = false; updateControls(); }
+  }
+  function netAt(x, y) {
+    if (!board) return null;
+    const tolerance = 5 / view.scale;
+    let best = null, bestDistance = Infinity;
+    const consider = (net, distance) => { if (net && distance < bestDistance) { best = net; bestDistance = distance; } };
+    const segment = (px, py, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], length = dx * dx + dy * dy, t = length ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / length)) : 0; return Math.hypot(px - a[0] - t * dx, py - a[1] - t * dy); };
+    const inside = (px, py, points) => { let hit = false; for (let i = 0, j = points.length - 1; i < points.length; j = i++) { const [xi, yi] = points[i], [xj, yj] = points[j]; if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) hit = !hit; } return hit; };
+    if ($('showPads').checked) {
+      for (const via of board.vias || []) if (viaVisible(via)) consider(via.net, Math.max(0, Math.hypot(x - via.x, y - via.y) - via.radius));
+      for (const pad of board.pads || []) {
+        if (!layerVisible(pad.layer)) continue;
+        if (pad.points?.length) { if (inside(x, y, pad.points)) consider(pad.net, 0); }
+        else consider(pad.net, Math.max(0, Math.hypot(x - pad.x, y - pad.y) - (pad.radius || 0)));
+      }
+    }
+    for (const trace of board.traces || []) {
+      if (!layerVisible(trace.layer)) continue;
+      for (let i = 1; i < trace.points.length; i++) consider(trace.net, Math.max(0, segment(x, y, trace.points[i - 1], trace.points[i]) - (trace.width || 0) / 2));
+    }
+    return bestDistance <= tolerance ? best : null;
+  }
+  function selectNetAt(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect(), [x, y] = screenToWorld(clientX - rect.left, clientY - rect.top);
+    const net = netAt(x, y);
+    selectedNet = net && net !== selectedNet ? net : (net ? selectedNet : null);
+    updateControls(); draw();
+    if (selectedNet && !$('netSelection').hidden) $('netSelection').scrollIntoView({ block: 'nearest' });
+  }
+
+  function updateRunHistory() {
+    const job = currentState?.job, items = Array.isArray(job?.history) ? job.history : [];
+    const show = items.length >= 2 && !isActive();
+    $('runHistory').hidden = !show;
+    if (!show) return;
+    const key = JSON.stringify(items.map(item => [item.id, item.current]));
+    if ($('runHistoryList').dataset.key === key) { for (const button of $('runHistoryList').querySelectorAll('button')) button.disabled = busy || !connected; return; }
+    $('runHistoryList').dataset.key = key;
+    const container = $('runHistoryList'); container.replaceChildren();
+    const kinds = { run: 'Run', 'refine-best': 'Refinement', 'flexible-finish': 'Flexible finishing' };
+    for (const item of items) {
+      const row = document.createElement('div'); row.className = 'run-history-row' + (item.current ? ' current' : '');
+      const text = document.createElement('span');
+      const time = new Date(item.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      text.textContent = `${kinds[item.operation] || 'Run'} · ${time} · ${number(item.stats.unrouted)} left · ${number(item.stats.viaCount)} vias · ${number(item.stats.traceLengthMm)} mm · ${seconds(item.seconds)}${item.stats.ruleIssues ? ` · ${number(item.stats.ruleIssues)} rule issues` : ''}`;
+      row.append(text);
+      if (item.current) { const tag = document.createElement('small'); tag.textContent = 'Showing'; row.append(tag); }
+      else {
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Use this';
+        button.addEventListener('click', async () => { if (busy || isActive()) return; busy = true; updateControls(); try { await post('/api/history-use', { id: item.id }); toast('Showing that earlier result. Exports now use it.'); } catch (error) { toast(error.message, true); } finally { busy = false; updateControls(); } });
+        row.append(button);
+      }
+      container.append(row);
+    }
+  }
+
+  // A small live chart of connections left in each saved result over time.
+  function updateProgressTrend() {
+    const job = currentState?.job, points = (job?.runReport?.progress || []).filter(point => Number.isFinite(point.activeMs) && Number.isFinite(point.unrouted));
+    const show = routingOperations.has(job?.operation) && points.length >= 2;
+    $('progressTrend').hidden = !show;
+    if (!show) return;
+    const lastMs = Math.max(points.at(-1).activeMs, 1), top = Math.max(1, ...points.map(point => point.unrouted));
+    const x = ms => 2 + ms / lastMs * 236, y = value => 4 + (1 - value / top) * 40;
+    let d = '';
+    points.forEach((point, index) => { d += index ? ` H${x(point.activeMs).toFixed(1)} V${y(point.unrouted).toFixed(1)}` : `M${x(point.activeMs).toFixed(1)} ${y(point.unrouted).toFixed(1)}`; });
+    $('progressTrendChart').innerHTML = `<path d="${d}" fill="none" stroke="#73c7c2" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+    const first = points[0].unrouted, last = points.at(-1).unrouted;
+    let lastChange = points.at(-1).activeMs; for (let i = points.length - 1; i > 0; i--) if (points[i].unrouted < points[i - 1].unrouted) { lastChange = points[i].activeMs; break; }
+    const quiet = Math.max(0, lastMs - lastChange) / 1000;
+    $('progressTrendLabel').textContent = `Connections left: ${number(first)} → ${number(last)}${last > 0 && quiet >= 60 ? ` · no improvement for ${seconds(quiet)}` : ''}`;
   }
 
   function updateBestActions() {
@@ -510,7 +639,8 @@
 
   function updateRemainingRoutes() {
     const job = currentState?.job;
-    const show = terminalStates.has(job?.state) && !job.settings?.fanoutOnly && job.stats?.unrouted > 0 &&
+    const paused = job?.state === 'paused' && job.showingBest;
+    const show = (terminalStates.has(job?.state) || paused) && !job.settings?.fanoutOnly && job.stats?.unrouted > 0 &&
       (job.state !== 'stopped' || viewedStopJobId === job.id) && board && boardKey === currentBoardKey();
     $('remainingRoutes').hidden = !show;
     if (!show) { remainingRenderKey = ''; return; }
@@ -520,16 +650,25 @@
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(wire);
     }
-    const key = JSON.stringify([job.id, job.revision, [...groups.keys()], job.stats.unrouted]);
+    // The rule checker's findings name a net; show the first one beside it.
+    const reasons = new Map();
+    for (const item of job.advice?.items || []) if (item?.net && !reasons.has(String(item.net))) reasons.set(String(item.net), item);
+    const key = JSON.stringify([job.id, job.revision, [...groups.keys()], job.stats.unrouted, [...reasons.keys()], paused]);
     if (remainingRenderKey === key) return;
     remainingRenderKey = key;
-    $('remainingRoutesDetail').textContent = `${number(job.stats.unrouted)} ${job.stats.unrouted === 1 ? 'connection remains' : 'connections remain'} across ${number(groups.size)} ${groups.size === 1 ? 'net' : 'nets'}.`;
+    $('remainingRoutesDetail').textContent = `${number(job.stats.unrouted)} ${job.stats.unrouted === 1 ? 'connection remains' : 'connections remain'} across ${number(groups.size)} ${groups.size === 1 ? 'net' : 'nets'}${paused ? ' in the best checked result so far' : ''}.`;
     const container = $('remainingRoutesList'); container.replaceChildren();
     for (const [name, wires] of groups) {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'remaining-net-button';
       const label = document.createElement('span'); label.textContent = name;
       const count = document.createElement('small'); count.textContent = `${wires.length} ${wires.length === 1 ? 'gap' : 'gaps'} · Show`;
       button.append(label, count);
+      const reason = reasons.get(name);
+      if (reason) {
+        const why = document.createElement('em'); why.className = 'remaining-net-reason';
+        why.textContent = [reason.title, reason.suggestion].filter(Boolean).join(' ');
+        button.append(why);
+      }
       button.addEventListener('click', () => {
         const points = wires.flatMap(wire => wire.points || []).filter(point => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite));
         if (!points.length) return;
@@ -863,6 +1002,10 @@
       } else if (job?.clearError) toast(`Could not clear the routing. Your board and results are still here. ${job.clearError}`, true);
       else toast('Clear cancelled. Your board and results are still here.');
     }
+    if (previousJob?.state === 'updating_net' && job?.state !== 'updating_net') {
+      if (job?.state === 'ready' && job.netEdit) { $('showAirwires').checked = true; toast(job.netEdit.action === 'rip-up' ? `${job.netEdit.net} ripped up. Route again to connect it; other routes stay as they are.` : job.netEdit.action === 'fix' ? `${job.netEdit.net} is kept fixed.` : `${job.netEdit.net} can be rerouted with Rework existing routes.`); }
+      else if (job?.netError) toast(`Could not change the net. Your board is unchanged. ${job.netError}`, true);
+    }
     if (previousJob?.state === 'updating_rules' && job?.state !== 'updating_rules') {
       if (job?.id === previousJob.id && job.state === 'ready') {
         $('showAirwires').checked = true;
@@ -873,10 +1016,11 @@
     const hasJob = Boolean(job && job.state !== 'idle');
     const active = isActive();
     if (job?.settings && !['ready', 'inspecting', 'clearing', 'updating_rules', 'updating_scale'].includes(job.state) && !['clearing', 'updating_rules', 'updating_scale'].includes(previousJob?.state) && (firstState || job.id !== lastJobId)) {
-      for (const key of ['fanout', 'fanoutOnly', 'optimize', 'deepSearch', 'flexibleFinishing', 'reworkExistingRoutes', 'viaInPad', 'preferredDirections', 'benchmarkMode']) if (typeof job.settings[key] === 'boolean') $(key).checked = job.settings[key];
+      for (const key of ['fanout', 'fanoutOnly', 'optimize', 'deepSearch', 'flexibleFinishing', 'reworkExistingRoutes', 'viaInPad', 'preferredDirections', 'benchmarkMode', 'joinZoneNets']) if (typeof job.settings[key] === 'boolean') $(key).checked = job.settings[key];
       for (const key of ['maxPasses', 'timeoutMinutes']) if (typeof job.settings[key] === 'number') $(key).value = job.settings[key];
       writeBoardEdgeClearance(job.settings);
     }
+    if (previousJob?.state === 'inspecting' && job?.state === 'ready' && job.id === previousJob.id && restoreBoardSettings(job.name) && !job.previousRulesProposal) toast(`Using the routing options from your last run of ${job.name}.`);
     if (job?.state === 'stopping') stoppingSince ??= Date.now();
     else { stoppingSince = null; forcedStop = false; }
     $('dropzone').hidden = hasJob;
@@ -897,7 +1041,7 @@
     $('elapsedValue').textContent = seconds(job?.elapsedSeconds);
     $('jobError').hidden = !job?.error;
     $('jobError').textContent = job?.error ? String(job.error) : '';
-    $('canvasLabelText').textContent = active ? 'Current board' : (job?.state === 'ready' ? (job.routingCleared ? 'Cleared board' : 'Loaded board') : (job?.state === 'stopped' && job.bestResult?.available ? (job.bestResult.fromInput ? (job.routingCleared ? 'Cleared board · routing stopped' : 'Loaded board · routing stopped') : 'Best checked result · routing stopped') : (hasJob ? 'Latest result' : '')));
+    $('canvasLabelText').textContent = job?.state === 'paused' && job.showingBest ? 'Best checked result · paused' : active ? 'Current board' : (job?.state === 'ready' ? (job.routingCleared ? 'Cleared board' : 'Loaded board') : (job?.state === 'stopped' && job.bestResult?.available ? (job.bestResult.fromInput ? (job.routingCleared ? 'Cleared board · routing stopped' : 'Loaded board · routing stopped') : 'Best checked result · routing stopped') : (hasJob ? 'Latest result' : '')));
     applyStats(job);
     updatePhases(job);
     const logs = Array.isArray(job?.log) ? job.log.map(line => typeof line === 'string' ? line : JSON.stringify(line)) : [];
@@ -1499,6 +1643,21 @@
     }
     ctx.globalAlpha = 1;
     if ($('showPads').checked) for (const via of board.vias || []) paintVia(via);
+    if (selectedNet) {
+      ctx.save(); ctx.strokeStyle = '#fff4c2'; ctx.globalAlpha = .95; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (const trace of board.traces || []) {
+        if (trace.net !== selectedNet || !layerVisible(trace.layer)) continue;
+        if (path(trace.points)) { ctx.lineWidth = Math.max(2, (Number(trace.width) || .1) * view.scale + 3); ctx.setLineDash(trace.fixed ? [6, 4] : []); ctx.stroke(); }
+      }
+      ctx.setLineDash([]); ctx.lineWidth = 2;
+      for (const pad of board.pads || []) {
+        if (pad.net !== selectedNet || !layerVisible(pad.layer)) continue;
+        if (pad.points && path(pad.points, true)) ctx.stroke();
+        else { const [px, py] = worldToScreen(pad.x, pad.y); ctx.beginPath(); ctx.arc(px, py, Math.max(4, (Number(pad.radius) || .2) * view.scale + 2), 0, Math.PI * 2); ctx.stroke(); }
+      }
+      for (const via of board.vias || []) if (via.net === selectedNet) { const [px, py] = worldToScreen(via.x, via.y); ctx.beginPath(); ctx.arc(px, py, Math.max(4, via.radius * view.scale + 2), 0, Math.PI * 2); ctx.stroke(); }
+      ctx.restore();
+    }
     if ($('showAirwires').checked) {
       ctx.strokeStyle = '#dfc77e'; ctx.lineWidth = viewedStopJobId === currentState?.job?.id ? 1.5 : .8; ctx.globalAlpha = viewedStopJobId === currentState?.job?.id ? .9 : .46; ctx.setLineDash([3, 4]);
       for (const wire of board.airwires || []) {
@@ -1562,7 +1721,7 @@
   }
 
   function readRoutingOptions() {
-    return { deepSearch: $('deepSearch').checked, flexibleFinishing: $('flexibleFinishing').checked, reworkExistingRoutes: $('reworkExistingRoutes').checked, boardEdgeClearanceMm: $('boardEdgeClearanceEnabled').checked ? Number($('boardEdgeClearanceMm').value) : null, viaInPad: $('viaInPad').checked, fanout: $('fanout').checked, fanoutOnly: $('fanoutOnly').checked, optimize: $('optimize').checked, preferredDirections: $('preferredDirections').checked, benchmarkMode: $('benchmarkMode').checked, maxPasses: Number($('maxPasses').value), timeoutMinutes: Number($('timeoutMinutes').value) };
+    return { deepSearch: $('deepSearch').checked, flexibleFinishing: $('flexibleFinishing').checked, reworkExistingRoutes: $('reworkExistingRoutes').checked, boardEdgeClearanceMm: $('boardEdgeClearanceEnabled').checked ? Number($('boardEdgeClearanceMm').value) : null, viaInPad: $('viaInPad').checked, joinZoneNets: $('joinZoneNets').checked, fanout: $('fanout').checked, fanoutOnly: $('fanoutOnly').checked, optimize: $('optimize').checked, preferredDirections: $('preferredDirections').checked, benchmarkMode: $('benchmarkMode').checked, maxPasses: Number($('maxPasses').value), timeoutMinutes: Number($('timeoutMinutes').value) };
   }
 
   function writeBoardEdgeClearance(settings) {
@@ -1574,7 +1733,7 @@
   }
 
   function writeRoutingOptions(settings) {
-    for (const key of ['fanout', 'fanoutOnly', 'optimize', 'deepSearch', 'flexibleFinishing', 'reworkExistingRoutes', 'viaInPad', 'preferredDirections', 'benchmarkMode']) if (typeof settings[key] === 'boolean') $(key).checked = settings[key];
+    for (const key of ['fanout', 'fanoutOnly', 'optimize', 'deepSearch', 'flexibleFinishing', 'reworkExistingRoutes', 'viaInPad', 'preferredDirections', 'benchmarkMode', 'joinZoneNets']) if (typeof settings[key] === 'boolean') $(key).checked = settings[key];
     for (const key of ['maxPasses', 'timeoutMinutes']) if (Number.isFinite(settings[key])) $(key).value = settings[key];
     writeBoardEdgeClearance(settings);
   }
@@ -1585,6 +1744,26 @@
   }
 
   function saveSettings(settings = readRoutingOptions()) { try { localStorage.setItem('ramenrouter.browser.settings.v1', JSON.stringify(settings)); } catch {} }
+
+  // Each board name keeps the options of its last run, so a board you come
+  // back to starts with the attempts, time and switches you used for it.
+  const boardSettingsKey = 'ramenrouter.browser.boardSettings.v1';
+  function readBoardSettings() { try { const value = JSON.parse(localStorage.getItem(boardSettingsKey) || '{}'); return value && typeof value === 'object' ? value : {}; } catch { return {}; } }
+  function saveBoardSettings(name, settings = readRoutingOptions()) {
+    if (!name) return;
+    try {
+      const all = readBoardSettings(); all[name] = { settings, savedAt: Date.now() };
+      const kept = Object.entries(all).sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0)).slice(0, 40);
+      localStorage.setItem(boardSettingsKey, JSON.stringify(Object.fromEntries(kept)));
+    } catch {}
+  }
+  function restoreBoardSettings(name) {
+    const saved = readBoardSettings()[name]?.settings;
+    if (!saved || typeof saved !== 'object') return false;
+    const before = JSON.stringify(readRoutingOptions());
+    writeRoutingOptions(saved);
+    return JSON.stringify(readRoutingOptions()) !== before;
+  }
 
   async function startRouting(enableViaInPad = false, relaxDirections = false) {
     if (busy || isActive() || hasPreviousRulesDecision() || !connected || $('netLayersDialog').open || !$('settingsForm').checkValidity()) return;
@@ -1599,14 +1778,14 @@
     }
     acknowledgeAttention();
     busy = true; updateControls();
-    try { saveSettings(); await post('/api/run', { ...getSettings(), animationEnabled: $('showLiveWork').checked }); }
+    try { saveSettings(); saveBoardSettings(currentState?.job?.name); await post('/api/run', { ...getSettings(), animationEnabled: $('showLiveWork').checked }); }
     catch (error) { toast(error.message, true); }
     finally { busy = false; updateControls(); }
   }
   function restoreSettings() {
     try {
       const settings = JSON.parse(localStorage.getItem('ramenrouter.browser.settings.v1') || '{}');
-      for (const key of ['fanout', 'fanoutOnly', 'optimize', 'deepSearch', 'flexibleFinishing', 'reworkExistingRoutes', 'viaInPad', 'preferredDirections', 'benchmarkMode']) if (typeof settings[key] === 'boolean') $(key).checked = settings[key];
+      for (const key of ['fanout', 'fanoutOnly', 'optimize', 'deepSearch', 'flexibleFinishing', 'reworkExistingRoutes', 'viaInPad', 'preferredDirections', 'benchmarkMode', 'joinZoneNets']) if (typeof settings[key] === 'boolean') $(key).checked = settings[key];
       if (Number.isInteger(settings.maxPasses) && settings.maxPasses >= 1 && settings.maxPasses <= 100) $('maxPasses').value = settings.maxPasses;
       if (Number.isInteger(settings.timeoutMinutes) && settings.timeoutMinutes >= 1 && settings.timeoutMinutes <= 1440) $('timeoutMinutes').value = settings.timeoutMinutes;
       writeBoardEdgeClearance(settings);
@@ -1891,11 +2070,12 @@
   async function download(type) {
     try {
       if (!nativeEngine || typeof nativeEngine.download !== 'function') throw new Error('Downloads are not ready. Reopen index.html and try again.');
+      const soFar = type !== 'log' && bestSoFarAvailable();
       await nativeEngine.download(type);
-      if (type === 'ses') downloadedSesJobId = currentState?.job?.id;
-      if (type === 'dsn') downloadedDsnJobId = currentState?.job?.id;
+      if (type === 'ses' && !soFar) downloadedSesJobId = currentState?.job?.id;
+      if (type === 'dsn' && !soFar) downloadedDsnJobId = currentState?.job?.id;
       updateExportAttention();
-      toast(type === 'log' ? 'Routing log saved.' : (type === 'report' ? 'Rule-check report saved.' : 'Export saved. Check the result in your PCB editor.'));
+      toast(type === 'log' ? 'Routing log saved.' : (type === 'report' ? 'Rule-check report saved.' : soFar ? 'Best result so far saved. Routing carries on; save again later for a newer result.' : 'Export saved. Check the result in your PCB editor.'));
       return true;
     } catch (error) { toast(error.message, true); return false; }
   }
@@ -2238,6 +2418,9 @@
   $('placementAdvice').addEventListener('click', () => acknowledgeAttention(`advice:${currentState?.job?.id}`));
   $('remainingRoutes').addEventListener('click', () => acknowledgeAttention(`remaining:${currentState?.job?.id}`));
   $('clearAdviceFocus').addEventListener('click', clearAdviceFocus);
+  $('clearNetSelection').addEventListener('click', () => { selectedNet = null; updateControls(); draw(); });
+  $('ripUpNetButton').addEventListener('click', () => editSelectedNet('rip-up'));
+  $('fixNetButton').addEventListener('click', () => { const copper = netCopper(selectedNet), routed = copper.traces.length + copper.vias.length; editSelectedNet(routed > 0 && copper.fixed === routed ? 'unfix' : 'fix'); });
   $('zoomIn').addEventListener('click', () => zoomBy(1.25));
   $('zoomOut').addEventListener('click', () => zoomBy(.8));
   $('showPads').addEventListener('change', draw);
@@ -2251,7 +2434,8 @@
   window.addEventListener('pagehide', () => { stopActivityFrames(); stopProgressClock(); });
   window.addEventListener('pageshow', () => { syncActivityVisual(); updateRunProgress(); });
   canvas.addEventListener('wheel', event => { if (!board) return; event.preventDefault(); const rect = canvas.getBoundingClientRect(); zoomBy(Math.exp(-event.deltaY * .0018), event.clientX - rect.left, event.clientY - rect.top); }, { passive: false });
-  canvas.addEventListener('pointerdown', event => { if (!board || event.button !== 0) return; view.dragging = true; view.pointerX = event.clientX; view.pointerY = event.clientY; canvas.setPointerCapture(event.pointerId); canvas.classList.add('dragging'); });
+  canvas.addEventListener('pointerdown', event => { if (!board || event.button !== 0) return; view.dragging = true; view.pointerX = event.clientX; view.pointerY = event.clientY; view.downX = event.clientX; view.downY = event.clientY; canvas.setPointerCapture(event.pointerId); canvas.classList.add('dragging'); });
+  canvas.addEventListener('click', event => { if (!board || view.downX === undefined || Math.hypot(event.clientX - view.downX, event.clientY - view.downY) > 4) return; selectNetAt(event.clientX, event.clientY); });
   canvas.addEventListener('pointermove', event => {
     const rect = canvas.getBoundingClientRect();
     if (view.dragging) { view.x += event.clientX - view.pointerX; view.y += event.clientY - view.pointerY; view.pointerX = event.clientX; view.pointerY = event.clientY; draw(); }
@@ -2259,11 +2443,34 @@
   });
   const endDrag = () => { view.dragging = false; canvas.classList.remove('dragging'); };
   canvas.addEventListener('pointerup', endDrag); canvas.addEventListener('pointercancel', endDrag); canvas.addEventListener('lostpointercapture', endDrag);
-  canvas.addEventListener('pointerleave', () => { $('cursorPosition').textContent = 'Drag to pan · scroll to zoom'; });
+  canvas.addEventListener('pointerleave', () => { $('cursorPosition').textContent = 'Drag to pan · scroll to zoom · click copper to pick a net'; });
   canvas.addEventListener('dblclick', fitBoard);
+  // Keyboard shortcuts. They are listed in the About dialog (? button).
   document.addEventListener('keydown', event => {
-    if (event.target.matches('input,textarea,select') || $('aboutDialog').open || $('boardScaleDialog').open || $('clearRoutingDialog').open || $('netLayersDialog').open || $('runReportDialog').open || $('previousRulesDialog').open || event.ctrlKey || event.altKey || event.metaKey) return;
-    if (event.key.toLowerCase() === 'f') { event.preventDefault(); fitBoard(); }
+    const dialogOpen = $('aboutDialog').open || $('boardScaleDialog').open || $('clearRoutingDialog').open || $('netLayersDialog').open || $('runReportDialog').open || $('previousRulesDialog').open;
+    if (dialogOpen || event.altKey) return;
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey) {
+      if (event.key === 'Enter' && !$('runButton').hidden && !$('runButton').disabled) { event.preventDefault(); $('runButton').click(); }
+      else if (event.key.toLowerCase() === 's' && !$('downloadSes').disabled) { event.preventDefault(); $('downloadSes').click(); }
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.target.matches('input,textarea,select')) return;
+    const key = event.key.toLowerCase();
+    if (key === 'f' || key === '0') { event.preventDefault(); fitBoard(); }
+    else if (key === '+' || key === '=') { event.preventDefault(); zoomBy(1.25); }
+    else if (key === '-' || key === '_') { event.preventDefault(); zoomBy(.8); }
+    else if (key === 'a') { $('showAirwires').checked = !$('showAirwires').checked; draw(); }
+    else if (key === 'p') { $('showPads').checked = !$('showPads').checked; draw(); syncActivityVisual(); }
+    else if (key === 'escape' && selectedNet) { selectedNet = null; updateControls(); draw(); }
+    else if (/^(Digit|Numpad)[1-9]$/.test(event.code)) {
+      const layers = displayLayers(board?.layers || []), layer = layers[Number(event.code.slice(-1)) - 1];
+      if (!layer) return;
+      const id = layerKey(layer.id), solo = event.shiftKey;
+      if (solo) for (const other of layers) visibleLayers.set(layerKey(other.id), layerKey(other.id) === id);
+      else visibleLayers.set(id, !layerVisible(layer.id));
+      updateLayers(); draw(); syncActivityVisual();
+    }
+    else if (key === '?') { event.preventDefault(); $('aboutDialog').showModal(); }
   });
   if (typeof nativeEngine?.subscribeActivity === 'function') nativeEngine.subscribeActivity(event => {
     if (!currentState?.job || event.jobId !== currentState.job.id) return;

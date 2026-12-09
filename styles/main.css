@@ -379,6 +379,8 @@ dialog p{font-size:16px;line-height:1.65}
 .time-budget-actions button{flex:1 1 110px;min-height:44px;padding:9px 10px;border:1px solid #928362;border-radius:5px;background:#3b372a;color:#f2e7ce;font-size:15px;line-height:1.4}
 .time-budget-actions #extendTimeButton{background:var(--teal);border-color:#8ce9cd;color:#10382d;font-weight:600}
 .time-budget-actions #extendAttemptsButton{background:var(--teal);border-color:#8ce9cd;color:#10382d;font-weight:600}
+/* When another step is suggested, it takes the main colour instead. */
+.time-budget-actions.has-suggestion button{background:#3b372a;border-color:#928362;color:#f2e7ce;font-weight:400}
 .current-best-actions{padding:14px;margin:0 0 17px;border:1px solid #637f77;border-radius:7px;background:#20342f;color:#dbe9df}
 .current-best-actions h3{font-size:17px;line-height:1.4;margin:0;font-weight:600}
 .current-best-actions p{font-size:14px;line-height:1.55;margin:9px 0 0;color:#c0d3c6}
@@ -393,6 +395,8 @@ dialog p{font-size:16px;line-height:1.65}
 .remaining-net-button{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:9px 10px;min-height:42px;background:#29332b;border:1px solid #626548;border-radius:4px;text-align:left;color:#e5d8a9;font-size:15px;line-height:1.4}
 .remaining-net-button>span{overflow-wrap:anywhere;min-width:0}
 .remaining-net-button>small{font-size:13px;color:#babe9d;flex-shrink:0}
+.remaining-net-button{flex-wrap:wrap}
+.remaining-net-reason{flex-basis:100%;font-style:normal;font-size:13px;line-height:1.45;color:#c9cfb0}
 .remaining-routes>.remaining-routes-help{font-size:13px;color:#aabbbe}
 .export-ready-message{font-size:14px;line-height:1.5;color:#c2e4cd;margin:0 0 10px}
 .export-button.export-ready{border-color:#a5d9ae;background:#253d31;box-shadow:0 0 0 2px #9bd3a72e;animation:action-attention 2.1s ease-in-out 4}
@@ -623,3 +627,22 @@ dialog p{font-size:16px;line-height:1.65}
 
 /* Routing copper-to-edge distance. */
 #routingOptionsPanel .board-edge-distance{display:flex;align-items:center;gap:18px;margin-top:12px;color:#c5d1d6;font-size:14px;flex-wrap:wrap}#routingOptionsPanel .board-edge-distance .number-unit{display:inline-block;position:relative;width:145px;max-width:100%}#routingOptionsPanel .board-edge-distance input{width:100%;height:43px;border:1px solid #41535b;background:#101b20;color:#e1e9e9;border-radius:5px;font-size:17px;padding:10px 38px 10px 11px}#routingOptionsPanel .board-edge-distance .number-unit>span{top:13px;right:10px}#routingOptionsPanel .board-edge-distance input:disabled{opacity:.45}
+
+.net-selection-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.net-selection-head h3{overflow-wrap:anywhere}
+.net-selection .icon-button{width:30px;height:30px;font-size:18px}
+.progress-trend{grid-column:1/-1;margin-top:4px}
+.progress-trend svg{display:block;width:100%;height:48px;background:#18211f;border:1px solid #33463f;border-radius:4px}
+.progress-trend small{display:block;margin-top:5px;font-size:12.5px;color:#a9bcb4}
+.time-budget-suggestion{font-size:14px;line-height:1.5;margin:10px 0 0;padding:8px 10px;border-left:3px solid #e5c37a;background:#2e2a1f;color:#f0dcae}
+.time-budget-actions.has-suggestion button.recommended{background:var(--teal);border-color:#8ce9cd;color:#10382d;font-weight:600}
+.run-history{margin-top:16px;padding-top:14px;border-top:1px solid #3c5660}
+.run-history h3{font-size:15px;margin:0;font-weight:600;color:#e0eade}
+.run-history>p{font-size:13px;line-height:1.5;color:#aabbbe;margin:6px 0 9px}
+.run-history-list{display:flex;flex-direction:column;gap:6px}
+.run-history-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 9px;border:1px solid #3b4f49;border-radius:4px;background:#1d2a27;font-size:13.5px;color:#d3e0da}
+.run-history-row.current{border-color:#73c7c2}
+.run-history-row span{min-width:0;overflow-wrap:anywhere}
+.run-history-row button{flex-shrink:0;padding:5px 10px;min-height:32px;border:1px solid #5b7a70;border-radius:4px;background:#263a34;color:#e3eee5;font-size:13px}
+.shortcut-list{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:8px 0 0;font-size:14px}
+.shortcut-list kbd{font-family:inherit;font-size:12.5px;padding:2px 6px;border:1px solid #556b64;border-radius:3px;background:#1d2a27;color:#e3eee5;white-space:nowrap}

@@ -16,6 +16,7 @@ const geometry=createRamenGeometry(),dsn=createRamenDSN();
 const router=createRamenRouter(geometry,createRamenOptimizer(geometry,yieldTask),createRamenFanout(geometry,yieldTask),yieldTask);
 const board=dsn.parse(text,path.basename(file));
 geometry.applyBoardEdgeClearance(board,options.boardEdgeClearanceMm);
+board.joinZonePads=options.joinZoneNets===true&&(board.pourOutlines?.length||0)>0;
 const started=Date.now();let firstComplete=null;
 (async()=>{
   const out=await router.route(board,options,message=>{

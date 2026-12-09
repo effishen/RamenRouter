@@ -436,6 +436,17 @@ function createRamenGeometry(onActivity=null) {
       if(observesActivity)activityAt(activity,p,q,primitiveCount,primitives.length,'Checking where copper touches');
       if(touches(p.shape,q.shape))uf.union(p.object.uid,q.object.uid);
     }if(observesActivity)activityAt(activity,p,null,primitiveCount,primitives.length,'Checking which copper is connected');}
+    // With "Leave zone nets to their zones" on, a zone's pads and vias inside
+    // its outline count as joined by the copper your editor will pour there.
+    if(board.joinZonePads&&board.pourOutlines?.length)for(const zone of board.pourOutlines){
+      let first=null;
+      for(const object of objects){
+        if((object.kind!=='pad'&&object.kind!=='via')||netKey(object.net)!==netKey(zone.net)||!object.primitives.some(p=>p.layer===zone.layer))continue;
+        const x=object.item.x,y=object.item.y;
+        if(!pointInPolygon(x,y,zone.points)||(zone.holes||[]).some(hole=>pointInPolygon(x,y,hole)))continue;
+        if(first===null)first=object.uid;else uf.union(first,object.uid);
+      }
+    }
     const byNet=new Map();
     for(const object of objects){const key=netKey(object.net);if(key===null || !object.primitives.length)continue;
       if(!byNet.has(key))byNet.set(key,new Map());const groups=byNet.get(key),id=uf.find(object.uid);

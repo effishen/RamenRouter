@@ -29,7 +29,7 @@
       <svg class="brand-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M5 20h30c-1 10-7 15-15 15S6 30 5 20Zm6 15h18M10 7v5h8v8m9-16v8h-4v8M4 15h13M25 15h11" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="5" r="2" fill="currentColor"/><circle cx="27" cy="3" r="2" fill="currentColor"/></svg>
       <span>Ramen<span class="brand-light">Router</span><span class="brand-caption">MAKE IT FIT. MAKE IT WORK.</span></span>
     </div>
-    <div class="header-engine"><span class="tiny-label">LOCAL ROUTING</span><strong id="engineVersion">Ramen JS 0.4.5</strong><span class="engine-divider"></span><span class="header-tag">PORTABLE / OFFLINE</span></div>
+    <div class="header-engine"><span class="tiny-label">LOCAL ROUTING</span><strong id="engineVersion">Ramen JS 0.4.6</strong><span class="engine-divider"></span><span class="header-tag">PORTABLE / OFFLINE</span></div>
     <div class="connection" id="connection"><span class="status-dot"></span><span id="connectionText">Getting ready to route</span></div>
     <button class="icon-button help-button" id="helpButton" title="About RamenRouter" aria-label="About RamenRouter">?</button>
   </header>
@@ -77,7 +77,7 @@
         <button class="advice-jump" id="showPlacementAdvice" type="button" hidden><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="5" stroke="currentColor" stroke-width="1.4"/><path d="M10 1v5m0 8v5M1 10h5m8 0h5" stroke="currentColor" stroke-width="1.4"/></svg> Placement advice <span id="placementAdviceCount"></span></button>
         <div class="canvas-axis" aria-hidden="true"><span class="axis-y">Y</span><span class="axis-x">X</span><span class="axis-origin">⊥</span></div>
       </div>
-      <div class="board-statusbar"><span id="geometrySummary">No board loaded</span><span id="cursorPosition">Drag to pan · scroll to zoom</span></div>
+      <div class="board-statusbar"><span id="geometrySummary">No board loaded</span><span id="cursorPosition">Drag to pan · scroll to zoom · click copper to pick a net</span></div>
       <section class="activity-panel" aria-label="Routing activity"><div class="activity-header"><button class="activity-title" id="logToggle" aria-expanded="true"><span class="terminal-icon" aria-hidden="true">›_</span> Routing activity <span id="logCount">0</span><span id="logChevron">⌄</span></button><div class="activity-actions"><label class="autoscroll-label"><input type="checkbox" id="autoScroll" checked>Follow</label><button id="copyLog" class="text-button" title="Copy routing log">Copy</button></div></div><div class="engine-activity" id="engineActivity" hidden><span id="engineActivityMessage" role="status" aria-live="polite"></span><small id="engineActivityAge"></small></div><div class="log-scroll" id="logScroll" role="log" aria-label="Routing log"><div class="log-placeholder" id="logPlaceholder"><span>—</span> Load a board and you'll see what's happening here.</div><pre id="logText"></pre></div></section>
     </section>
 
@@ -90,6 +90,12 @@
         <p id="stopResultDetail" role="status" aria-live="polite"></p>
         <div class="stop-result-actions"><button id="viewBestResult" type="button">View best result</button><button id="keepStopped" type="button">Keep stopped</button></div>
       </section>
+      <section class="current-best-actions net-selection" id="netSelection" aria-labelledby="netSelectionTitle" hidden>
+        <div class="net-selection-head"><h3 id="netSelectionTitle">Net</h3><button id="clearNetSelection" class="icon-button" type="button" aria-label="Clear net selection">×</button></div>
+        <p id="netSelectionDetail"></p>
+        <div class="best-result-actions"><button id="ripUpNetButton" type="button">Rip up this net</button><button id="fixNetButton" type="button">Keep its routes fixed</button></div>
+        <p id="netSelectionNote" class="best-result-note">Click a trace, pad or via on the board to select its net.</p>
+      </section>
       <section class="current-best-actions" id="currentBestActions" aria-labelledby="currentBestTitle" hidden>
         <h3 id="currentBestTitle">Work on the current best</h3>
         <p>Your checked result stays available. Try another finishing step without starting the board from scratch.</p>
@@ -99,6 +105,7 @@
       <section class="time-budget-prompt" id="timeBudgetPrompt" aria-labelledby="timeBudgetTitle" hidden>
         <h3 id="timeBudgetTitle">Continue this run?</h3>
         <p id="timeBudgetDetail" role="status" aria-live="polite"></p>
+        <p id="timeBudgetSuggestion" class="time-budget-suggestion" hidden></p>
         <label for="extraAttempts" id="extraAttemptsLabel" hidden>Extra routing attempts <span class="extra-time-input"><input type="number" id="extraAttempts" min="1" max="100" step="1" value="12" required><span>attempts</span></span></label>
         <label for="extraTimeMinutes"><span id="extraTimeLabel">Extra time</span> <span class="extra-time-input"><input type="number" id="extraTimeMinutes" min="1" max="1440" step="1" value="30" required><span>minutes</span></span></label>
         <div class="time-budget-actions"><button id="extendAttemptsButton" type="button" hidden>Add attempts</button><button id="extendTimeButton" type="button">Extend time</button><button id="refinePausedBest" type="button">Refine current best</button><button id="flexiblePausedFinish" type="button">Try flexible finishing</button><button id="finishTimedRun" type="button">End &amp; show best</button></div>
@@ -111,10 +118,12 @@
         <div class="run-progress-card run-round-card" id="refinementProgress"><span>Refinement</span><strong id="refinementValue">Not started</strong><small id="refinementDetail">Waiting for the first update</small></div>
         <div class="run-progress-card run-round-card" id="repairProgress"><span>Finishing repairs</span><strong id="repairValue">Not started</strong><small id="repairDetail">Waiting for the first update</small></div>
         <p class="round-work-detail" id="roundWorkDetail" hidden></p>
+        <div class="progress-trend" id="progressTrend" hidden><svg id="progressTrendChart" viewBox="0 0 240 48" preserveAspectRatio="none" role="img" aria-labelledby="progressTrendLabel"></svg><small id="progressTrendLabel"></small></div>
       </section>
       <div class="phase-track" id="phaseTrack" aria-label="Routing stages"><span data-stage="input" title="Input"></span><span data-stage="fanout" title="Optional fanout"></span><span data-stage="route" title="Routing"></span><span data-stage="optimize" title="Optimization"></span><span data-stage="done" title="Complete"></span></div>
       <div class="phase-caption"><span id="phaseCaption">Waiting for a board</span><span id="passLabel"></span></div>
       <div class="stats-grid" id="statsGrid"><div class="stat-card"><span>Unrouted</span><strong id="unroutedValue">—</strong><small id="unroutedChange">No board loaded</small></div><div class="stat-card"><span>Vias</span><strong id="viasValue">—</strong><small id="viasChange">No board loaded</small></div><div class="stat-card"><span>Trace length · mm</span><strong id="tracesValue">—</strong><small id="tracesChange">No board loaded</small></div><div class="stat-card"><span>Rule issues</span><strong id="connectionsValue">—</strong><small id="connectionsChange">Final check pending</small></div></div>
+      <section class="run-history" id="runHistory" aria-labelledby="runHistoryTitle" hidden><h3 id="runHistoryTitle">Earlier runs</h3><p>Results from this board, newest first. Use one to view and export it again.</p><div id="runHistoryList" class="run-history-list"></div></section>
       <div class="width-check"><span>Traces too thin</span><strong id="widthValue">—</strong><small id="widthDetail">Check pending</small></div>
       <div class="job-error" id="jobError" hidden></div>
       <section class="remaining-routes" id="remainingRoutes" aria-labelledby="remainingRoutesTitle" hidden>
@@ -150,7 +159,7 @@
       <div class="secondary-downloads"><button id="downloadDsn" class="text-button" disabled>Routed DSN <span aria-hidden="true">↓</span></button><button id="downloadChecks" class="text-button" disabled>Check report <span aria-hidden="true">↓</span></button><button id="downloadLog" class="text-button" disabled>Routing log <span aria-hidden="true">↓</span></button></div>
       <button id="runReportButton" class="run-report-button" type="button" aria-haspopup="dialog" hidden>Run report <span aria-hidden="true">↗</span></button>
       <p class="export-note">Check the routes, clearances and connections in your PCB editor before ordering the board.</p>
-      <div class="inspector-foot">RamenRouter <span id="appVersion">0.4.5</span><span>Made to fit · GPL-3.0</span></div>
+      <div class="inspector-foot">RamenRouter <span id="appVersion">0.4.6</span><span>Made to fit · GPL-3.0</span></div>
       </div>
     </aside>
   </main>
@@ -206,6 +215,7 @@
         </div>
         <div class="setting-block direction-setting"><label class="switch-row" for="preferredDirections"><span><strong>Prefer alternating layer directions</strong></span><span class="switch"><input type="checkbox" id="preferredDirections" name="preferredDirections"><span class="switch-track"></span></span></label><p>Prefer vertical routes on one layer and horizontal on the next. Routes can still bend when needed. Think of it as a preference, not a hard rule.</p><p id="directionLayerPreview" class="direction-layer-preview"></p></div>
         <div class="setting-block benchmark-setting"><label class="switch-row" for="benchmarkMode"><span><strong>Fixed-work benchmark</strong></span><span class="switch"><input type="checkbox" id="benchmarkMode" name="benchmarkMode"><span class="switch-track"></span></span></label><p>Give difficult fanout searches the same work budget on each computer for a fairer comparison. Use the same board and rules on both. If time runs out, extend the run until it finishes.</p></div>
+        <div class="setting-block zone-setting" id="zoneNetsSetting" hidden><label class="switch-row" for="joinZoneNets"><span><strong>Leave zone nets to their zones</strong></span><span class="switch"><input type="checkbox" id="joinZoneNets" name="joinZoneNets"><span class="switch-track"></span></span></label><p>Count pads and vias inside a copper zone outline as joined by that zone, so <span id="zoneNetsNames">its net</span> only needs traces to pads outside it. After importing, refill the zones and check every pad connects: other routes can cut a zone into pieces.</p></div>
         <details class="advanced-rules"><summary>Advanced rules <span>1 OPTION</span></summary>
           <div class="setting-block via-in-pad-setting"><label class="switch-row" for="viaInPad"><span><strong>Allow vias in SMD pads</strong></span><span class="switch"><input type="checkbox" id="viaInPad" name="viaInPad"><span class="switch-track"></span></span></label><p>Off means fan out to a via outside the SMD pad when a layer change is needed. On allows a via inside the pad, without forcing one. Check that your board can be made that way before turning it on.</p></div>
         </details>
@@ -254,6 +264,6 @@
     <p>Download any result you want to keep first. Nothing starts again until you click <strong>Start routing</strong>.</p>
     <div class="clear-routing-actions"><button id="cancelClearRouting" type="button" autofocus>Cancel</button><button id="confirmClearRouting" type="button">Clear all routing</button></div>
   </dialog>
-  <dialog id="aboutDialog"><div class="dialog-header"><span class="section-kicker">ABOUT RAMENROUTER</span><button id="closeAbout" class="icon-button" aria-label="Close about dialog">×</button></div><h2>Load your board.<br>Let it cook.</h2><p>I built RamenRouter because I want to squeeze more onto a small PCB without paying for extra layers, finer traces or smaller holes. If making it fit and work matters more than making it pretty, this is for you.</p><p>Export a DSN from your PCB editor, load it here and click Start routing. Download the SES result and import it back into the same editor.</p><p>RamenRouter connects your nets with traces and vias. It only counts copper already in your imported board; it does not create fills to stand in for missing routes.</p><div class="about-callout"><strong>Just open it and get started.</strong><p>Download the whole folder and double-click index.html. Keep the files together. Your board stays on your computer, and the downloaded app works without an internet connection.</p></div><p class="about-small">The GPL-3.0 source and required notices are included in this folder. The preview simplifies some board geometry, so check your exported board in your PCB editor before ordering it.</p><button id="closeAboutBottom" class="primary-button">Back to the board</button></dialog>
+  <dialog id="aboutDialog"><div class="dialog-header"><span class="section-kicker">ABOUT RAMENROUTER</span><button id="closeAbout" class="icon-button" aria-label="Close about dialog">×</button></div><h2>Load your board.<br>Let it cook.</h2><p>I built RamenRouter because I want to squeeze more onto a small PCB without paying for extra layers, finer traces or smaller holes. If making it fit and work matters more than making it pretty, this is for you.</p><p>Export a DSN from your PCB editor, load it here and click Start routing. Download the SES result and import it back into the same editor.</p><p>RamenRouter connects your nets with traces and vias. It only counts copper already in your imported board; it does not create fills to stand in for missing routes.</p><div class="about-callout"><strong>Just open it and get started.</strong><p>Download the whole folder and double-click index.html. Keep the files together. Your board stays on your computer, and the downloaded app works without an internet connection.</p></div><h3>Keyboard shortcuts</h3><div class="shortcut-list"><kbd>Ctrl/⌘ + Enter</kbd><span>Start routing</span><kbd>Ctrl/⌘ + S</kbd><span>Save the routing session (the best so far while routing)</span><kbd>F</kbd> <span>Fit the board</span><kbd>+ / −</kbd><span>Zoom in or out</span><kbd>1–9</kbd><span>Show or hide a layer · with Shift, show only that layer</span><kbd>A</kbd><span>Airwires on or off</span><kbd>P</kbd><span>Pads and vias on or off</span><kbd>Click</kbd><span>Pick a net on the board · Esc clears it</span><kbd>?</kbd><span>This dialog</span></div><p class="about-small">The GPL-3.0 source and required notices are included in this folder. The preview simplifies some board geometry, so check your exported board in your PCB editor before ordering it.</p><button id="closeAboutBottom" class="primary-button">Back to the board</button></dialog>
 </body>
 </html>

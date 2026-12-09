@@ -4,7 +4,7 @@ function createRamenBenchmark() {
   const schema='ramenrouter-run-report',version=1;
   const stages=['other','fingerprinting','reading','preparing','searching','routing','fanout','refining','checking','advising','exporting'];
   const countKeys=['searches','gridPositions','netAttempts','ripups','refinementCandidates','redundantViaChecks','fanoutCandidates','fanoutCombinations','refinementRounds'];
-  const boolSettings=['fanout','fanoutOnly','optimize','deepSearch','viaInPad','preferredDirections','benchmarkMode','neckdown'];
+  const boolSettings=['fanout','fanoutOnly','optimize','deepSearch','viaInPad','preferredDirections','benchmarkMode','neckdown','joinZoneNets'];
   const statKeys=['unrouted','totalViolations','belowNominalWidthTraceCount','traceLengthMm','viaCount','traceCount','netCount','componentCount','layerCount'];
   const finite=(v,max=Number.MAX_SAFE_INTEGER)=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=max;
   const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null);
@@ -65,7 +65,7 @@ function createRamenBenchmark() {
     const hex=v=>v===null||(typeof v==='string'&&/^[a-f0-9]{64}$/.test(v));
     if(!hex(input.boardFingerprint)||!hex(input.workloadFingerprint)||!plain(input.settings)||!plain(input.environment)||!plain(input.timing)||!plain(input.counters)||!plain(input.coverage))fail();
     const timing={};for(const key of ['activeMs','measuredThroughMs','pausedMs']){if(!finite(input.timing[key],1e12))fail();timing[key]=input.timing[key];}if(input.timing.firstCompleteMs!==null&&!finite(input.timing.firstCompleteMs,timing.activeMs))fail();timing.firstCompleteMs=input.timing.firstCompleteMs;if(timing.measuredThroughMs>timing.activeMs+.01)fail();
-    const settings=cleanSettings(input.settings);for(const key of boolSettings)if(typeof input.settings[key]!=='boolean')fail();if(!['maxPasses','timeoutMinutes'].every(key=>key in input.settings)||!str(input.settings.quality,32))fail();for(const key of ['gridStep','viaCost'])if(key in input.settings&&(!finite(input.settings[key])||input.settings[key]<=0))fail();for(const key of boolSettings)if(key in input.settings&&typeof input.settings[key]!=='boolean')fail();for(const key of ['timeoutMinutes','maxPasses'])if(key in input.settings&&(!Number.isInteger(input.settings[key])||input.settings[key]<1||input.settings[key]>(key==='maxPasses'?100:1440)))fail();
+    const settings=cleanSettings(input.settings);for(const key of boolSettings)if(typeof input.settings[key]!=='boolean'&&!(key==='joinZoneNets'&&input.settings[key]===undefined))fail();if(!['maxPasses','timeoutMinutes'].every(key=>key in input.settings)||!str(input.settings.quality,32))fail();for(const key of ['gridStep','viaCost'])if(key in input.settings&&(!finite(input.settings[key])||input.settings[key]<=0))fail();for(const key of boolSettings)if(key in input.settings&&typeof input.settings[key]!=='boolean')fail();for(const key of ['timeoutMinutes','maxPasses'])if(key in input.settings&&(!Number.isInteger(input.settings[key])||input.settings[key]<1||input.settings[key]>(key==='maxPasses'?100:1440)))fail();
     if('flexibleFinishing' in input.settings&&typeof input.settings.flexibleFinishing!=='boolean')fail();
     if('reworkExistingRoutes' in input.settings&&typeof input.settings.reworkExistingRoutes!=='boolean')fail();
     if('boardEdgeClearanceMm' in input.settings&&input.settings.boardEdgeClearanceMm!==null&&!finite(input.settings.boardEdgeClearanceMm,1000))fail();

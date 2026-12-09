@@ -80,9 +80,18 @@ function createRamenDSN() {
   function detectBoardScale(ast,board) {
     if(board.units.name!=='mil')return {profile:'declared',source:'file-units',reason:'Using the units declared in this file.'};
     const parser=first(ast,'parser'),host=String(first(parser,'host_cad')?.[1]||'').trim();
+    // Declared-mil via size in mm when it is too small to make but becomes an
+    // ordinary via at EasyEDA's 10-mil coordinates; otherwise null.
+    const tenMilVias=()=>{const via=board.viaDefs.length?Math.min(...board.viaDefs.map(def=>def.diameter))*.0254:null;return via!==null&&via<.15&&via*10>=.15&&via*10<=2?via:null;};
     // Pro exports and ordinary Specctra files keep their declared unit scale.
     // Only Standard's known legacy flattened layout uses 10-mil coordinates.
-    if(/easyeda/i.test(host)&&/pro/i.test(host))return {profile:'declared',source:'file-units',reason:'Using the units declared by EasyEDA Pro.'};
+    if(/easyeda/i.test(host)&&/pro/i.test(host)){
+      // Some EasyEDA Pro exports declare mil but write 10-mil coordinates, as
+      // Standard does. Their vias then measure about 0.06 mm in mil, which no
+      // board can be made with; at 10 mil they are ordinary 0.6 mm vias.
+      if(tenMilVias())return {profile:'easyeda-standard',source:'via-size',reason:'EasyEDA Pro export with 10-mil coordinates: in the declared mil its vias would be '+Number(tenMilVias().toPrecision(2))+' mm wide.'};
+      return {profile:'declared',source:'file-units',reason:'Using the units declared by EasyEDA Pro.'};
+    }
     if(/^easyeda\s*(?:standard|std|\(standard\)|\(std\))$/i.test(host))return {profile:'easyeda-standard',source:'host-cad',reason:'EasyEDA Standard export: one coordinate unit is 10 mil.'};
     if(host&&!/^easyeda$/i.test(host))return {profile:'declared',source:'file-units',reason:'Using the units declared in this file.'};
     const library=first(ast,'library'),images=children(library,'image'),components=children(first(ast,'placement'),'component'),layers=board.layers.map(layer=>layer.name);
@@ -94,7 +103,9 @@ function createRamenDSN() {
       pins.length>0&&pins.every(pin=>/^p\d+$/.test(String(pin[1]))&&/^\d+$/.test(String(pin[2])))&&
       padNames.length>0&&padNames.every(name=>/^p\d+$/.test(name)||/^via\d+$/.test(name))&&board.viaDefs.length>0&&board.viaDefs.every(def=>/^via\d+$/.test(def.name))&&
       board.nets.every(net=>net.pins.every(pin=>/^u1-\d+$/.test(String(pin))));
-    return legacy?{profile:'easyeda-standard',source:'legacy-layout',reason:'Recognised EasyEDA Standard export: one coordinate unit is 10 mil.'}:{profile:'declared',source:'file-units',reason:'Using the units declared in this file.'};
+    if(legacy)return {profile:'easyeda-standard',source:'legacy-layout',reason:'Recognised EasyEDA Standard export: one coordinate unit is 10 mil.'};
+    if(tenMilVias())return {profile:'easyeda-standard',source:'via-size',reason:'EasyEDA-style export with 10-mil coordinates: in the declared mil its vias would be '+Number(tenMilVias().toPrecision(2))+' mm wide.'};
+    return {profile:'declared',source:'file-units',reason:'Using the units declared in this file.'};
   }
   function applyBoardScale(board,selectedProfile='auto') {
     if(!scaleProfiles.has(selectedProfile))throw new Error('Choose Automatic, DSN units or EasyEDA Standard for this board.');
@@ -560,7 +571,7 @@ function createRamenDSN() {
     });
     if(board.pourOutlines.length){
       const names=[...new Set(board.pourOutlines.map(fill=>board.nets.find(net=>net.id===fill.net)?.name).filter(Boolean))];
-      board.warnings.push('Copper zone outlines for '+names.join(', ')+' are treated as pours your PCB editor refills: routes may cross them, and these nets are connected with tracks and vias. Refill zones after importing the session.');
+      board.warnings.push('Copper zone outlines for '+names.join(', ')+' are treated as pours your PCB editor refills: routes may cross them. These nets are connected with traces and vias unless Leave zone nets to their zones is on. Refill zones after importing the session.');
     }
     const wiring = first(ast,'wiring');
     if (wiring) {
@@ -882,7 +893,7 @@ function createRamenDSN() {
       if(node.length>2)network.push(node);
     }
     const sessionName=/\.dsn$/i.test(filename)?filename.replace(/\.dsn$/i,'.ses'):filename+'.ses';
-    const session=['session',sessionName,['base_design',filename],['placement',['resolution',board.units.name,String(resolution)]],['routes',['resolution',board.units.name,String(resolution)],['parser',['host_cad','RamenRouter JavaScript'],['host_version','0.4.5']],library,network]];
+    const session=['session',sessionName,['base_design',filename],['placement',['resolution',board.units.name,String(resolution)]],['routes',['resolution',board.units.name,String(resolution)],['parser',['host_cad','RamenRouter JavaScript'],['host_version','0.4.6']],library,network]];
     return astWrite(session)+'\n';
   }
   return { parse, exportSes, exportDsn, exportSesReport, clearRoutingDsn, setNetRoutingRules, setNetRoutingLayers, setBoardScale, exportRoutedDsn };

@@ -30,7 +30,7 @@ You can also download a routed DSN, a check report and the job log.
 
 **Board scale**, below the filename, shows the board's width and height. Open it to check the via copper diameters too.
 
-**Automatic** recognises EasyEDA Standard exports, including its older flattened layout, and uses the correct 10-mil coordinate scale. EasyEDA Pro and other CAD formats keep their declared units. This also gives physical rules such as the board-edge gap the correct size.
+**Automatic** recognises EasyEDA Standard exports, including its older flattened layout, and uses the correct 10-mil coordinate scale. EasyEDA Pro and other files declared in mil keep their declared units, unless their vias would then be too small to make (under 0.15 mm) while 10-mil coordinates give ordinary vias; such files, including some EasyEDA Pro exports, use the 10-mil scale. Other CAD formats keep their declared units. This also gives physical rules such as the board-edge gap the correct size.
 
 Compare the displayed sizes with your PCB editor. You can still choose **EasyEDA Standard** manually, or use **DSN units** to keep the sizes declared in the file.
 
@@ -47,6 +47,20 @@ Keep all the files together. Once you've downloaded the app, you don't need an i
 ## See what it's doing
 
 Scroll to zoom, drag to pan, and press **F** to fit the board. **Visible layers** lets you show or hide layers. **Airwires** are guide lines for connections that still need routing; they aren't copper traces.
+
+During a run, a small chart under the counters shows how many connections are left in each saved result, and says when there has been no improvement for a while.
+
+Keyboard shortcuts (also listed under **?**):
+
+| Keys | Does |
+|---|---|
+| **Ctrl/⌘ + Enter** | Start routing |
+| **Ctrl/⌘ + S** | Save the routing session (the best result so far while routing) |
+| **F** or **0** | Fit the board |
+| **+** / **−** | Zoom in or out |
+| **1**–**9** | Show or hide that layer; with **Shift**, show only that layer |
+| **A** / **P** | Airwires, or pads and vias, on or off |
+| **Esc** | Clear the picked net |
 
 The job overview shows **Attempt #**, **Time left**, **Refinement** and **Finishing repairs**, including how many rounds are still available. Those are limits, so a run can finish before using them all. The time shown is the remaining job budget, rather than a prediction of when your board will be done. It stays still while routing is paused for your decision and resumes when you continue.
 
@@ -69,6 +83,8 @@ When routing attempts run out, choose more attempts and **Add attempts** to keep
 You can also choose **Refine current best** to work on the result already shown. This cleans up unused copper, tries shorter paths and checks for redundant vias. It doesn't spend more full-board routing attempts. Useful escape traces on unfinished nets and fixed or protected copper are kept.
 
 For the last four missing connections, **Try flexible finishing** looks for paths with flexible bends and tries small moves of blocking traces. Turn on **Rework existing routes** to let imported routing change during a routing job. Choosing **Try flexible finishing** directly on the best result also permits ordinary imported traces to move. It keeps component positions, trace widths and routing rules, checks that existing pad connections remain intact, and keeps only an improvement that passes its checks. It can make snake-like paths with bends beyond 45° and 90°; completing every board isn't guaranteed.
+
+The prompt suggests one of these, based on what's left and whether the run was still improving: flexible finishing for the last few pad connections, more attempts or time while connections are still dropping, or ending the run when it has stalled. While the run waits, the preview shows the best checked result and lists its missing connections, with advice next to each net where there is some.
 
 These choices are available from the budget prompt and the best-result controls. You can refine or try flexible finishing after stopping, too. Each action keeps the previous checked result available if you stop it or a trial fails.
 
@@ -165,11 +181,28 @@ Choose **Use imported rules**, close the dialog or press Escape to keep the new 
 
 The latest board's net choices are remembered in this browser when local storage is available. If saving is blocked, they're available only while the page stays open. This remembers matching details, the filename and per-net choices. It doesn't save the board geometry, copper or routed result. Nothing is uploaded.
 
+## Save the best result while it runs
+
+Every result RamenRouter keeps has passed the full rule check, so you don't have to wait for the end. While routing runs or waits for your decision, **Routing session** saves the best result so far (its file name ends in `-best-so-far`). Routing carries on; save again later for a newer result.
+
+## Fix one net
+
+Click a trace, pad or via on the board to pick its net. Its copper is highlighted, and the panel shows its traces, vias and missing connections.
+
+- **Rip up this net** removes the net's movable traces and vias. Choose **Route again**, and RamenRouter routes the missing connections while keeping every other route as it is.
+- **Keep its routes fixed** marks the net's traces and vias as protected, so they stay put even with **Rework existing routes** on. **Allow rerouting** undoes it. Fixed copper is kept in DSN exports.
+
+## Earlier runs
+
+RamenRouter keeps the last few results for the board you have loaded, including refinements. **Earlier runs** lists them with their connections left, vias, length and time. Choose **Use this** to view an earlier result again and export it. Loading another board clears the list.
+
 ## KiCad boards and copper zones
 
 KiCad's Specctra export loads directly. Its pad-to-pad clearance (`smd_smd`) is used only to check the imported pads, since routing never moves them, and part-number labels on components are ignored.
 
-KiCad writes each copper zone as an outline, not as the filled copper. When a zone outline covers pads of other nets, RamenRouter treats it as a pour your editor refills: routes may cross it, and its net is connected with tracks and vias like any other. Refill the zones after importing the session. Copper areas that don't cover other nets' pads are still treated as real copper.
+KiCad writes each copper zone as an outline, not as the filled copper. When a zone outline covers pads of other nets, RamenRouter treats it as a pour your editor refills: routes may cross it, and its net is connected with traces and vias like any other. Refill the zones after importing the session. Copper areas that don't cover other nets' pads are still treated as real copper.
+
+If you plan to rely on the zone for a net such as GND, turn on **Leave zone nets to their zones**. Pads and vias inside the zone outline then count as joined by the zone, so RamenRouter only routes that net to pads outside it. Your editor makes that connection when it refills the zone, so refill it and run your editor's connection check: other routes can cut a zone into separate pieces.
 
 ## Routes ready for your PCB editor
 
@@ -196,6 +229,12 @@ Use **Export benchmark** to save a report, then **Compare benchmark** on another
 Use the same board file, rules, RamenRouter version and **Live work** setting. A speed comparison needs finished, fully checked benchmark runs with matching work and results; the comparison points out mismatches.
 
 Power settings, browser versions and other things running on your computer affect the time. Repeat a run if something looks odd. This measures RamenRouter's browser routing workload, rather than every processor core at once.
+
+## For developers: checks
+
+`node tests/run-tests.js` runs the engine checks without a browser: DSN import of KiCad and EasyEDA Pro details, copper zones, the board-outline index against a full scan, and a full route of the demo board with its exports.
+
+`node tools/route-headless.js board.dsn '{"timeoutMinutes":3}'` routes any DSN in Node and prints one line of results. `node tests/regression.js <PCBench folder>` routes a fixed set of public KiCad boards from the freerouting repository and compares them with `tests/regression-baseline.json`; add `--update` to accept new numbers. GitHub runs both on every push and pull request (see `.github/workflows/checks.yml`) and shows a table in the run summary.
 
 ## Before you close the page or order the board
 
